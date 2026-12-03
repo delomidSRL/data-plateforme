@@ -17,20 +17,23 @@ function sanitizeDbtName(raw) {
 // supersetInstances isn't used here (the imported bundle never carries a Superset pick — the
 // backend's ProjectImportCommit treats it as optional/omitted) but stays in the prop shape so
 // ProjectsList.jsx can render this wizard exactly like NewProjectWizard, same props either way.
-export default function ImportProjectWizard({ sources, instances, supersetInstances: _supersetInstances = [], onClose, onCreated }) {
+// Flow-copy feature — `initialBundle`, when given (FlowCopyConfirmModal's "Créer un nouveau
+// projet" action), seeds the wizard straight at step 2: step 1 (upload a .medallion.json) is
+// only ever needed when a bundle wasn't already produced server-side from a flow selection.
+export default function ImportProjectWizard({ sources, instances, supersetInstances: _supersetInstances = [], initialBundle = null, onClose, onCreated }) {
   const { t } = useTranslation();
-  const [step, setStep] = useState(1);
+  const [step, setStep] = useState(initialBundle ? 2 : 1);
 
   // Step 1 — bundle
-  const [bundle, setBundle] = useState(null);
+  const [bundle, setBundle] = useState(initialBundle);
   const [bundleError, setBundleError] = useState("");
 
   // Step 2 — destination
   const [objectStoreId, setObjectStoreId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
   const [instanceId, setInstanceId] = useState("");
-  const [projectName, setProjectName] = useState("");
-  const [dbtProjectName, setDbtProjectName] = useState("");
+  const [projectName, setProjectName] = useState(initialBundle?.project_name || "");
+  const [dbtProjectName, setDbtProjectName] = useState(initialBundle ? sanitizeDbtName(initialBundle.project_name) : "");
 
   // Step 3 — re-upload source files, keyed by target_table
   const [fileByTable, setFileByTable] = useState({});
@@ -147,9 +150,13 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
   };
 
   return (
-    <Drawer title={t("medallion.importWizard.title")} description={t("medallion.importWizard.description")} onClose={onClose}>
+    <Drawer
+      title={t(initialBundle ? "medallion.importWizard.titleFromFlow" : "medallion.importWizard.title")}
+      description={t(initialBundle ? "medallion.importWizard.descriptionFromFlow" : "medallion.importWizard.description")}
+      onClose={onClose}
+    >
       <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 14 }}>
-        {t("medallion.importWizard.stepCounter", { step, total: 4 })}
+        {t("medallion.importWizard.stepCounter", { step: initialBundle ? step - 1 : step, total: initialBundle ? 3 : 4 })}
       </div>
 
       {step === 1 && (

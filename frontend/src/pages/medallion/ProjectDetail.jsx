@@ -32,6 +32,7 @@ import ImportWizardDrawer from "../imports/ImportWizardDrawer.jsx";
 import SchemaValidationModal from "../imports/SchemaValidationModal.jsx";
 import BulkImportWizard from "./BulkImportWizard.jsx";
 import RunPreflightModal from "./RunPreflightModal.jsx";
+import FlowCopyConfirmModal from "./FlowCopyConfirmModal.jsx";
 
 const STATUS_TONE = { draft: "neutral", built: "accent", deployed: "accent", paused: "neutral", error: "neutral" };
 
@@ -491,6 +492,13 @@ export default function ProjectDetail({ readOnly = false }) {
     setRunSelection(new Map());
   };
 
+  // Flow-copy feature — a click on a canvas node in flow-pick mode resolves to the whole
+  // connected flow it belongs to (FlowCopyConfirmModal does the fetch+preview), then offers
+  // "copier vers un projet existant" / "créer un nouveau projet". `flowSeedDatasetId` named
+  // distinctly from the existing `importWizardOpen` (per-FILE import drawer) to avoid confusion.
+  const [flowPickMode, setFlowPickMode] = useState(false);
+  const [flowSeedDatasetId, setFlowSeedDatasetId] = useState(null);
+
   const doLaunchSelection = async (items) => {
     setNodeRunStatus((prev) => {
       const next = { ...prev };
@@ -737,6 +745,9 @@ export default function ProjectDetail({ readOnly = false }) {
             >
               {Icon.play()} {selectionMode ? t("medallion.run.selectionCancel") : t("medallion.run.selectionStart")}
             </Button>
+            <Button variant="ghost" className="inline" onClick={() => setFlowPickMode((v) => !v)}>
+              {Icon.flow()} {flowPickMode ? t("medallion.flowCopy.pickCancel") : t("medallion.flowCopy.pickStart")}
+            </Button>
           </>
         )}
 
@@ -826,6 +837,13 @@ export default function ProjectDetail({ readOnly = false }) {
             </div>
           )}
 
+          {flowPickMode && (
+            <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13 }}>{t("medallion.flowCopy.pickHint")}</span>
+              <Button variant="ghost" className="inline" onClick={() => setFlowPickMode(false)}>{t("common.cancel")}</Button>
+            </div>
+          )}
+
           {view === "canvas" ? (
             <LineageCanvas
               nodes={lineage.nodes} edges={lineage.edges} selectedId={selectedDataset?.id} onSelect={handleSelectNode}
@@ -839,6 +857,7 @@ export default function ProjectDetail({ readOnly = false }) {
               sqlByDataset={sqlByDataset}
               onRunNode={readOnly ? undefined : handleRunNode} runStatuses={nodeRunStatus}
               selectionMode={selectionMode} runSelection={runSelection} onToggleSelect={toggleSelectForRun}
+              flowPickMode={flowPickMode} onPickFlow={(datasetId) => { setFlowPickMode(false); setFlowSeedDatasetId(datasetId); }}
             />
           ) : (
             <ThreeColumnView
@@ -931,6 +950,15 @@ export default function ProjectDetail({ readOnly = false }) {
           sources={sources}
           onClose={() => setBulkImportOpen(false)}
           onImported={async () => { showToast(t("medallion.bulkImport.doneToast")); await load(); }}
+        />
+      )}
+
+      {!readOnly && flowSeedDatasetId != null && (
+        <FlowCopyConfirmModal
+          project={project} datasetId={flowSeedDatasetId} sources={sources}
+          onClose={() => setFlowSeedDatasetId(null)}
+          onCopied={(targetProject) => { setFlowSeedDatasetId(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${targetProject.id}`); }}
+          onCreated={(createdProject) => { setFlowSeedDatasetId(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${createdProject.id}`); }}
         />
       )}
 

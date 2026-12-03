@@ -307,6 +307,7 @@ export default function LineageCanvas({
   onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode,
   qualityByDataset = {}, publishedByDataset = {}, dashboardByDataset = {}, sqlByDataset = {}, runStatuses = {},
   selectionMode = false, runSelection, onToggleSelect,
+  flowPickMode = false, onPickFlow,
 }) {
   const { t, i18n } = useTranslation();
   const ML_OBJECTIVE_LABEL = t("medallion.mlObjectives", { returnObjects: true });
@@ -392,7 +393,14 @@ export default function LineageCanvas({
             selectionMode, selectedForRun: runSelection?.has(String(n.id)),
             onToggleSelect: () => onToggleSelect?.(n.id, null),
             selected: selectedId === n.id,
-            onClick: selectionMode ? () => onToggleSelect?.(n.id, null) : () => onSelect(n.id),
+            // Flow-copy feature — in flow-pick mode, a click resolves to the whole connected
+            // flow this node belongs to (see flow_selection.connected_component) instead of
+            // either opening the detail panel or toggling run-selection membership. Takes
+            // priority over selectionMode: the two modes are mutually exclusive in the UI
+            // (ProjectDetail.jsx never has both toggled on at once).
+            onClick: flowPickMode ? () => onPickFlow?.(n.id)
+              : selectionMode ? () => onToggleSelect?.(n.id, null)
+              : () => onSelect(n.id),
           },
         });
       });
@@ -464,7 +472,7 @@ export default function LineageCanvas({
     const laidOutNodes = layoutWithDagre(flowNodes, flowEdges);
     const positionedNodes = laidOutNodes.map((n) => (positionOverrides[n.id] ? { ...n, position: positionOverrides[n.id] } : n));
     return { nodes: positionedNodes, edges: flowEdges };
-  }, [rawNodes, rawEdges, selectedId, onOpenStructuration, onOpenSilverPreview, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode, qualityByDataset, publishedByDataset, dashboardByDataset, sqlByDataset, runStatuses, selectionMode, runSelection, onToggleSelect, publishedLabel, dashboardLabel, codeModifiedLabel, i18n.language, t, positionOverrides]);
+  }, [rawNodes, rawEdges, selectedId, onOpenStructuration, onOpenSilverPreview, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode, qualityByDataset, publishedByDataset, dashboardByDataset, sqlByDataset, runStatuses, selectionMode, runSelection, onToggleSelect, flowPickMode, onPickFlow, publishedLabel, dashboardLabel, codeModifiedLabel, i18n.language, t, positionOverrides]);
 
   const hasCustomLayout = Object.keys(positionOverrides).length > 0;
 

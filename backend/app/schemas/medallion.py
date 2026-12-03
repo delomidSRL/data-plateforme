@@ -216,6 +216,16 @@ class DatasetOut(BaseModel):
     code_modified: bool = False
 
 
+class DatasetFlowNodeOut(BaseModel):
+    """Flow-copy feature — the flow-pick preview's own lightweight shape (see
+    flow_selection.connected_component): just enough to list what's about to be copied,
+    grouped by layer, before the user picks a destination."""
+
+    id: int
+    layer: MedallionLayer
+    name: str
+
+
 class DatasetColumnOut(BaseModel):
     column: str
     type: str

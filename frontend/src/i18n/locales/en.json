@@ -939,6 +939,24 @@
       "selectionCount": "{{count}} pipeline(s) selected",
       "selectionLaunch": "Launch selection"
     },
+    "flowCopy": {
+      "pickStart": "Copy a flow…",
+      "pickCancel": "Cancel flow selection",
+      "pickHint": "Click a node to select its whole flow (upstream and downstream).",
+      "previewTitle": "Selected flow",
+      "previewFailed": "Could not fetch this flow.",
+      "countBronze": "{{count}} bronze",
+      "countSilver": "{{count}} silver",
+      "countGold": "{{count}} gold",
+      "actionExisting": "Copy to an existing project",
+      "actionNew": "Create a new project",
+      "chooseTargetProject": "Choose the target project",
+      "noOtherProjects": "No other project available.",
+      "copyButton": "Copy",
+      "copying": "Copying…",
+      "copySuccess": "Flow copied successfully.",
+      "copyFailed": "Could not copy this flow."
+    },
     "preflight": {
       "title": "Before launching",
       "description": "Every bronze source this run depends on, in order. A file import can be reimported here (always appended to the existing data).",
@@ -1080,6 +1098,8 @@
       "entryButton": "Import a project",
       "title": "Import a medallion project",
       "description": "Recreates a project exported from another platform deployment: datasets, structuration contracts, quality flags and custom macros.",
+      "titleFromFlow": "Create a new project from this flow",
+      "descriptionFromFlow": "Creates a new medallion project from the selected flow: datasets, structuration contracts, quality flags and custom macros.",
       "stepCounter": "Step {{step}}/{{total}}",
       "bundleFile": "Export file (.json)",
       "bundleUnreadable": "Could not read this file — it isn't valid JSON.",

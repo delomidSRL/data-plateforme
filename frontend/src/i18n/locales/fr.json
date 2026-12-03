@@ -939,6 +939,24 @@
       "selectionCount": "{{count}} pipeline(s) sélectionnée(s)",
       "selectionLaunch": "Lancer la sélection"
     },
+    "flowCopy": {
+      "pickStart": "Copier un flux…",
+      "pickCancel": "Annuler la sélection de flux",
+      "pickHint": "Cliquez sur un nœud pour sélectionner tout son flux (amont et aval).",
+      "previewTitle": "Flux sélectionné",
+      "previewFailed": "Impossible de récupérer ce flux.",
+      "countBronze": "{{count}} bronze",
+      "countSilver": "{{count}} silver",
+      "countGold": "{{count}} gold",
+      "actionExisting": "Copier vers un projet existant",
+      "actionNew": "Créer un nouveau projet",
+      "chooseTargetProject": "Choisir le projet cible",
+      "noOtherProjects": "Aucun autre projet disponible.",
+      "copyButton": "Copier",
+      "copying": "Copie…",
+      "copySuccess": "Flux copié avec succès.",
+      "copyFailed": "Impossible de copier ce flux."
+    },
     "preflight": {
       "title": "Avant de lancer",
       "description": "Chaque source bronze dont dépend ce lancement, dans l'ordre. Un import fichier peut être réimporté ici (toujours ajouté aux données existantes).",
@@ -1080,6 +1098,8 @@
       "entryButton": "Importer un projet",
       "title": "Importer un projet médaillon",
       "description": "Recrée un projet exporté depuis un autre déploiement de la plateforme : datasets, contrats de structuration, flags qualité et macros personnalisées.",
+      "titleFromFlow": "Créer un nouveau projet depuis ce flux",
+      "descriptionFromFlow": "Crée un nouveau projet médaillon à partir du flux sélectionné : datasets, contrats de structuration, flags qualité et macros personnalisées.",
       "stepCounter": "Étape {{step}}/{{total}}",
       "bundleFile": "Fichier d'export (.json)",
       "bundleUnreadable": "Impossible de lire ce fichier — ce n'est pas un JSON valide.",

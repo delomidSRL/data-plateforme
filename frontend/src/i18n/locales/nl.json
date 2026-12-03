@@ -939,6 +939,24 @@
       "selectionCount": "{{count}} pipeline(s) geselecteerd",
       "selectionLaunch": "Selectie starten"
     },
+    "flowCopy": {
+      "pickStart": "Flow kopiëren…",
+      "pickCancel": "Flowselectie annuleren",
+      "pickHint": "Klik op een node om de volledige flow te selecteren (opwaarts en neerwaarts).",
+      "previewTitle": "Geselecteerde flow",
+      "previewFailed": "Kan deze flow niet ophalen.",
+      "countBronze": "{{count}} bronze",
+      "countSilver": "{{count}} silver",
+      "countGold": "{{count}} gold",
+      "actionExisting": "Kopiëren naar een bestaand project",
+      "actionNew": "Nieuw project maken",
+      "chooseTargetProject": "Doelproject kiezen",
+      "noOtherProjects": "Geen ander project beschikbaar.",
+      "copyButton": "Kopiëren",
+      "copying": "Kopiëren…",
+      "copySuccess": "Flow succesvol gekopieerd.",
+      "copyFailed": "Kan deze flow niet kopiëren."
+    },
     "preflight": {
       "title": "Voor het starten",
       "description": "Elke bronze-bron waarvan deze run afhangt, in volgorde. Een bestandsimport kan hier opnieuw geïmporteerd worden (altijd toegevoegd aan de bestaande gegevens).",
@@ -1080,6 +1098,8 @@
       "entryButton": "Project importeren",
       "title": "Medallion-project importeren",
       "description": "Herbouwt een project dat vanaf een andere platformdeployment is geëxporteerd: datasets, structureringscontracten, kwaliteitsflags en aangepaste macro's.",
+      "titleFromFlow": "Nieuw project maken vanuit deze flow",
+      "descriptionFromFlow": "Maakt een nieuw medallion-project vanuit de geselecteerde flow: datasets, structureringscontracten, kwaliteitsflags en aangepaste macro's.",
       "stepCounter": "Stap {{step}}/{{total}}",
       "bundleFile": "Exportbestand (.json)",
       "bundleUnreadable": "Kan dit bestand niet lezen — het is geen geldige JSON.",

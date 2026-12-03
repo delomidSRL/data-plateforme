@@ -9,6 +9,7 @@ from app.models.dq_flag_registry import DqFlagRegistryEntry
 from app.models.file_import import FileImport, FileImportStatus
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
 from app.models.payload_structuration import PayloadStructuration
+from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.schemas.project_portability import (
     ExportedBronzeHint,
     ExportedDataset,
@@ -33,13 +34,17 @@ _BUILTIN_MACRO_NAMES = {
 _LAYER_ORDER = {MedallionLayer.bronze: 0, MedallionLayer.silver: 1, MedallionLayer.gold: 2}
 
 
-def build_export_bundle(db: Session, project: MedallionProject) -> ProjectExportBundle:
-    datasets = (
-        db.query(MedallionDataset)
-        .filter(MedallionDataset.project_id == project.id)
-        .order_by(MedallionDataset.layer, MedallionDataset.id)
-        .all()
-    )
+def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: list[int] | None = None) -> ProjectExportBundle:
+    """Flow-copy feature — `dataset_ids`, when given, restricts the bundle to exactly that
+    subset (a connected flow, see flow_selection.connected_component) instead of the whole
+    project. Every reference below (local ids, upstream_local_ids, bronze_hints, the
+    macro/dq-flag scan) already operates purely on whatever `datasets` turns out to be — no
+    other change needed; `upstream_local_ids`' own `if u in local_id_by_real_id` guard already
+    drops any edge pointing outside the subset."""
+    query = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id)
+    if dataset_ids is not None:
+        query = query.filter(MedallionDataset.id.in_(dataset_ids))
+    datasets = query.order_by(MedallionDataset.layer, MedallionDataset.id).all()
     local_id_by_real_id = {d.id: i + 1 for i, d in enumerate(datasets)}
 
     exported_datasets = [
@@ -122,6 +127,105 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
         background_tasks, db, current_user,
     )
 
+    # Flow-copy feature — same physical-warehouse-collision risk a brand-new project is just
+    # as exposed to as the "copy into an existing project" path (see
+    # _check_cross_project_table_collisions): a fresh project's user-chosen warehouse can
+    # still coincide with some OTHER, unrelated project's. Checked before anything is written.
+    wanted = [(ds.layer, ds.name) for ds in bundle.datasets]
+    _check_cross_project_table_collisions(db, project, payload.warehouse_source_id, wanted)
+
+    _upsert_macros_and_flags(db, bundle)
+    db.flush()
+    _materialize_bundle_datasets(db, project, bundle, payload.warehouse_source_id, warehouse)
+
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: MedallionProject) -> MedallionProject:
+    """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
+    commit_import (which always creates a brand-new project). `bundle` is produced by
+    build_export_bundle(..., dataset_ids=...) on the SOURCE project and inserted into
+    `project` as-is. All-or-nothing: both collision checks run BEFORE any dataset is created,
+    so a blocked copy never partially applies."""
+    warehouse_source_id = project.warehouse_source_id
+    warehouse = db.get(DataSource, warehouse_source_id)
+    wanted = [(ds.layer, ds.name) for ds in bundle.datasets]
+
+    _check_name_collisions(db, project, wanted)
+    _check_cross_project_table_collisions(db, project, warehouse_source_id, wanted)
+
+    _upsert_macros_and_flags(db, bundle)
+    db.flush()
+    _materialize_bundle_datasets(db, project, bundle, warehouse_source_id, warehouse)
+
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def _check_name_collisions(db: Session, project: MedallionProject, wanted: list[tuple[MedallionLayer, str]]) -> None:
+    """Decision actée avec l'utilisateur — un (layer, name) déjà présent dans le projet CIBLE
+    bloque la copie (pas de renommage automatique silencieux) : message listant chaque
+    conflit pour que l'utilisateur renomme et réessaie."""
+    if not wanted:
+        return
+    names = {n for _, n in wanted}
+    existing = {
+        (row.layer, row.name)
+        for row in db.query(MedallionDataset.layer, MedallionDataset.name)
+        .filter(MedallionDataset.project_id == project.id, MedallionDataset.name.in_(names))
+        .all()
+    }
+    conflicts = sorted(f"{layer.value}/{name}" for layer, name in existing if (layer, name) in set(wanted))
+    if conflicts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"« {project.name} » a déjà un dataset du même nom dans la même couche : {', '.join(conflicts)}. Renommez-le avant de réessayer.",
+        )
+
+
+def _check_cross_project_table_collisions(
+    db: Session, project: MedallionProject, warehouse_source_id: int, wanted: list[tuple[MedallionLayer, str]],
+) -> None:
+    """Generalization of the same policy for a broader, silent-corruption risk: the physical
+    bronze/silver/gold table a dataset materializes to is namespaced by warehouse
+    (DataSource.database_name — see medallion_deploy.py's `schema=source.database_name`),
+    never by project. If ANY OTHER project (different id) whose home binding points at the
+    SAME warehouse already has a dataset with the same (layer, name), the two would silently
+    write to/overwrite the same physical table the moment this one is created. Blocked exactly
+    like _check_name_collisions, naming the conflicting project."""
+    if not wanted:
+        return
+    names = {n for _, n in wanted}
+    rows = (
+        db.query(MedallionDataset.layer, MedallionDataset.name, MedallionProject.name)
+        .join(MedallionProject, MedallionDataset.project_id == MedallionProject.id)
+        .join(ProjectEnvironmentBinding, ProjectEnvironmentBinding.project_id == MedallionProject.id)
+        .filter(
+            ProjectEnvironmentBinding.is_home.is_(True),
+            ProjectEnvironmentBinding.warehouse_source_id == warehouse_source_id,
+            MedallionProject.id != project.id,
+            MedallionDataset.name.in_(names),
+        )
+        .all()
+    )
+    conflicts = sorted(
+        f"{layer.value}/{name} (projet « {other_name} »)"
+        for layer, name, other_name in rows
+        if (layer, name) in set(wanted)
+    )
+    if conflicts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ce projet partage l'entrepôt physique d'un autre projet qui a déjà ces tables : {', '.join(conflicts)}. Renommez le dataset concerné ou changez d'entrepôt pour l'un des deux projets.",
+        )
+
+
+def _upsert_macros_and_flags(db: Session, bundle: ProjectExportBundle) -> None:
+    """Shared by commit_import and copy_flow_into_project — upserts every custom dbt macro /
+    DQ flag registry entry the bundle references, by name."""
     for m in bundle.macros:
         existing = db.query(DbtMacro).filter(DbtMacro.name == m.name).first()
         if existing is None:
@@ -138,8 +242,15 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
             existing.category = f.category
             existing.source_rule = f.source_rule
             existing.issue_type = f.issue_type
-    db.flush()
 
+
+def _materialize_bundle_datasets(
+    db: Session, project: MedallionProject, bundle: ProjectExportBundle, warehouse_source_id: int, warehouse: DataSource,
+) -> dict[int, int]:
+    """Shared by commit_import and copy_flow_into_project — the layer-ordered dataset-creation
+    loop (bronze FileImport precondition, structuration materialization, upstream_local_ids
+    remapping), identical whether the destination project is brand-new or pre-existing.
+    Returns the local_id -> real-id map, in case a future caller needs it."""
     hints_by_local_id = {h.dataset_local_id: h for h in bundle.bronze_hints}
     structurations_by_local_id = {s.dataset_local_id: s for s in bundle.structurations}
     local_to_real: dict[int, int] = {}
@@ -151,16 +262,16 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset bronze '{ds.name}' sans indication de fichier source dans le bundle.")
             fi = (
                 db.query(FileImport)
-                .filter(FileImport.target_source_id == payload.warehouse_source_id, FileImport.target_table == hint.target_table, FileImport.status == FileImportStatus.imported)
+                .filter(FileImport.target_source_id == warehouse_source_id, FileImport.target_table == hint.target_table, FileImport.status == FileImportStatus.imported)
                 .order_by(FileImport.id.desc())
                 .first()
             )
             if fi is None:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Importez d'abord le fichier source pour '{hint.target_table}' (onglet Imports de fichiers) avant de terminer l'import du projet.",
+                    detail=f"Importez d'abord le fichier source pour '{hint.target_table}' (onglet Imports de fichiers) avant de terminer la copie.",
                 )
-            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, source_id=payload.warehouse_source_id, source_object=f"{fi.target_schema}.{fi.target_table}"))
+            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, source_id=warehouse_source_id, source_object=f"{fi.target_schema}.{fi.target_table}"))
             db.flush()
             local_to_real[ds.local_id] = dataset.id
 
@@ -177,9 +288,7 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
             db.flush()
             local_to_real[ds.local_id] = dataset.id
 
-    db.commit()
-    db.refresh(project)
-    return project
+    return local_to_real
 
 
 def _dataset_payload(ds: ExportedDataset, **overrides):

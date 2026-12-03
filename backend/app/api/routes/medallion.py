@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -45,6 +45,7 @@ from app.schemas.medallion import (
     DatasetColumnOut,
     DatasetColumnsOut,
     DatasetCreate,
+    DatasetFlowNodeOut,
     DataSampleColumnOut,
     DataSampleOut,
     DataSampleTargetOut,
@@ -103,10 +104,10 @@ from app.schemas.payload_structuration import (
     StructurationUpdate,
 )
 from app.schemas.file_import import ColumnsOut, FileImportOut, ImportFromObjectStoreCreate, ObjectStoreColumnsRequest
-from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
+from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_selection, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
 from app.services.ai_config import get_ai_config
 from app.services.superset_instances import get_superset_config
-from app.services.medallion_crud import create_dataset_internal, validate_lineage
+from app.services.medallion_crud import create_dataset_internal, layer_rank, validate_lineage
 from app.services.medallion_deploy import build_project
 from app.services.medallion_stats import build_ref_map, list_columns
 from app.services import pipeline_trigger
@@ -217,13 +218,40 @@ def create_project(payload: ProjectCreate, background_tasks: BackgroundTasks, db
 
 
 @router.get("/{pid}/export", response_model=ProjectExportBundle)
-def export_project(db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project)):
+def export_project(
+    dataset_ids: str | None = Query(default=None),
+    db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+):
     """Portability — serializes the whole project (every dataset's SQL/lineage, its
     structuration contracts, and only the custom dq-flags/macros it actually references — see
     project_portability.build_export_bundle) into one deployment-independent bundle. Never the
     data itself: a bronze dataset's real rows stay behind, re-created on the target deployment
-    by re-uploading the same source file (the matching UI flow's own bronze_hints)."""
-    return project_portability.build_export_bundle(db, project)
+    by re-uploading the same source file (the matching UI flow's own bronze_hints).
+
+    Flow-copy feature — optional `dataset_ids` (comma-separated real ids, e.g. the ids
+    returned by GET .../datasets/{did}/flow) restricts the bundle to exactly that connected
+    subset instead of the whole project. Omitted — every existing "Exporter le projet" call —
+    behavior is unchanged."""
+    ids = [int(i) for i in dataset_ids.split(",") if i.strip()] if dataset_ids else None
+    return project_portability.build_export_bundle(db, project, dataset_ids=ids)
+
+
+@router.get("/{pid}/datasets/{did}/flow", response_model=list[DatasetFlowNodeOut])
+def get_dataset_flow(
+    did: int, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+):
+    """Flow-copy feature — flow-pick mode's preview: clicking one node on the canvas resolves
+    to the WHOLE connected pipeline it belongs to (ancestors AND descendants, transitively —
+    see flow_selection.connected_component), before the user picks a destination.
+    get_owned_project (not get_readable_project) — this is the first step of a copy/export-
+    shaped action, same ownership bar as export_project itself."""
+    dataset = db.get(MedallionDataset, did)
+    if dataset is None or dataset.project_id != project.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset introuvable.")
+    datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
+    flow = flow_selection.connected_component(datasets, did)
+    flow.sort(key=lambda d: (layer_rank(d.layer), d.name))
+    return [DatasetFlowNodeOut(id=d.id, layer=d.layer, name=d.name) for d in flow]
 
 
 @router.post("/import", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -238,6 +266,21 @@ def import_project(
     "re-upload each source file" step actually does — this endpoint never uploads or touches
     file bytes itself, only the medallion metadata built on top of them."""
     return project_portability.commit_import(db, payload, create_project, current_user, background_tasks)
+
+
+@router.post("/{pid}/import-flow", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+def import_flow_into_project(
+    payload: ProjectExportBundle, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+):
+    """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
+    import_project (which always creates a brand-new one). `pid` is the DESTINATION project
+    (via get_owned_project — same ownership guard as every other project-scoped route);
+    `payload` is a bundle built from the SOURCE project, typically via
+    GET /{source_pid}/export?dataset_ids=... Same bronze FileImport precondition as
+    import_project, plus two all-or-nothing collision checks (same-name-in-target, and
+    same-physical-warehouse-table-in-another-project) — see
+    project_portability.copy_flow_into_project."""
+    return project_portability.copy_flow_into_project(db, payload, project)
 
 
 async def _auto_scaffold_project(project_id: int, binding_id: int) -> None:
