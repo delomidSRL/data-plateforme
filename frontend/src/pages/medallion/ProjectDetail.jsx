@@ -10,6 +10,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { saveBlob } from "../../utils/download.js";
 import { Badge } from "../../components/ui/Badge.jsx";
 import { Button } from "../../components/ui/Button.jsx";
+import { Input } from "../../components/ui/Input.jsx";
 import { Icon } from "../../components/icons.jsx";
 import LineageCanvas from "./LineageCanvas.jsx";
 import ThreeColumnView from "./ThreeColumnView.jsx";
@@ -72,6 +73,9 @@ export default function ProjectDetail({ readOnly = false }) {
   const [editingSchedule, setEditingSchedule] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [editingWatchEmail, setEditingWatchEmail] = useState(false);
+  const [watchEmailDraft, setWatchEmailDraft] = useState("");
+  const [savingWatchEmail, setSavingWatchEmail] = useState(false);
   const [importWizardOpen, setImportWizardOpen] = useState(false);
   const [importValidating, setImportValidating] = useState(null);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
@@ -376,6 +380,22 @@ export default function ProjectDetail({ readOnly = false }) {
   // déclenchements automatiques futurs ne partent sans personne devant l'écran.
   const saveSchedule = () => setPreflight({ target: { items: [] }, onConfirm: doSaveSchedule });
 
+  const openWatchEmailEditor = () => { setWatchEmailDraft(project.watch_alert_email ?? ""); setEditingWatchEmail(true); };
+
+  const doSaveWatchEmail = async () => {
+    setSavingWatchEmail(true);
+    try {
+      const updated = await medallionApi.updateProject(id, { watch_alert_email: watchEmailDraft.trim() || null });
+      setProject(updated);
+      setEditingWatchEmail(false);
+      showToast(t("medallion.watchEmail.saved"));
+    } catch (err) {
+      showToast(err.message || t("medallion.actionFailed"));
+    } finally {
+      setSavingWatchEmail(false);
+    }
+  };
+
   const onDatasetSaved = (ds) => {
     setDatasets((list) => {
       const exists = list.some((d) => d.id === ds.id);
@@ -621,6 +641,15 @@ export default function ProjectDetail({ readOnly = false }) {
               <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={openScheduleEditor}>{t("common.edit")}</button>
             )}
           </p>
+          <p className="page-desc" style={{ fontFamily: "var(--font-m)", fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+            <span>
+              {t("medallion.watchEmail.label")} ·{" "}
+              {project.watch_alert_email || t("medallion.watchEmail.notConfigured")}
+            </span>
+            {!readOnly && !editingWatchEmail && (
+              <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={openWatchEmailEditor}>{t("common.edit")}</button>
+            )}
+          </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {prodBinding && (
@@ -664,6 +693,22 @@ export default function ProjectDetail({ readOnly = false }) {
               {savingSchedule ? t("common.saving") : t("common.save")}
             </Button>
             <Button variant="ghost" className="inline" disabled={savingSchedule} onClick={() => setEditingSchedule(false)}>{t("common.cancel")}</Button>
+          </div>
+        </div>
+      )}
+
+      {editingWatchEmail && (
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <Input
+            type="email" value={watchEmailDraft} onChange={(e) => setWatchEmailDraft(e.target.value)}
+            placeholder={t("medallion.watchEmail.placeholder")} disabled={savingWatchEmail}
+          />
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>{t("medallion.watchEmail.hint")}</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <Button className="inline" disabled={savingWatchEmail} onClick={doSaveWatchEmail}>
+              {savingWatchEmail ? t("common.saving") : t("common.save")}
+            </Button>
+            <Button variant="ghost" className="inline" disabled={savingWatchEmail} onClick={() => setEditingWatchEmail(false)}>{t("common.cancel")}</Button>
           </div>
         </div>
       )}

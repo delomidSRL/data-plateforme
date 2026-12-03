@@ -368,6 +368,8 @@
     "noWatches": "Geen bewaking geconfigureerd.",
     "noEvents": "Nog geen gebeurtenis.",
     "rowsImported": "{{count}} rij(en)",
+    "pipelineTriggered": "Pipeline opnieuw gestart (run #{{id}})",
+    "pipelineTriggerFailed": "Herstart van pipeline mislukt: {{error}}",
     "complete": "compleet",
     "incomplete": "onvolledig",
     "colSla": "SLA",
@@ -398,6 +400,7 @@
       "stableDelay": "Stabiliteitsvertraging (seconden)",
       "controlSuffix": "Achtervoegsel controlebestand",
       "writeMode": "Schrijfmodus (overgenomen van de import)",
+      "triggerPipelineRun": "Pipeline automatisch opnieuw starten (dev-omgeving) na elke succesvolle import",
       "test": "Testen",
       "testing": "Testen…",
       "testFailed": "Test mislukt.",
@@ -728,6 +731,13 @@
       "weekdays": ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"],
       "saved": "Planning opgeslagen.",
       "editHint": "Een gewijzigde planning op een gedeployed project vereist een herdeploy om van kracht te worden."
+    },
+    "watchEmail": {
+      "label": "Bewakingsalarm",
+      "notConfigured": "niet geconfigureerd",
+      "placeholder": "alerts@voorbeeld.com",
+      "hint": "Ontvangt een e-mail bij elk automatisch gedetecteerd/geïmporteerd bestand en elke automatische pipeline-herstart door een bewaking op dit project.",
+      "saved": "Alarmadres opgeslagen."
     },
     "noProjects": "Geen medallion-projecten.",
     "folders": {

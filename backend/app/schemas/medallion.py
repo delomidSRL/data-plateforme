@@ -1,7 +1,7 @@
 from datetime import datetime, date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.medallion import (
     LoadMode,
@@ -69,6 +69,16 @@ class ProjectUpdate(BaseModel):
     schedule: str | None = None
     target: ProjectTarget | None = None
     superset_instance_id: int | None = None
+    # File Watcher §7 — recipient for watch detection/auto-relaunch alerts. "" clears it
+    # (same convention as the other optional strings here); None (unset) leaves it untouched.
+    watch_alert_email: str | None = Field(default=None, max_length=255)
+
+    @field_validator("watch_alert_email")
+    @classmethod
+    def _basic_email_shape(cls, v: str | None) -> str | None:
+        if v and v.strip() and "@" not in v:
+            raise ValueError("doit être une adresse e-mail valide.")
+        return v
 
 
 class ProjectOut(BaseModel):
@@ -98,6 +108,8 @@ class ProjectOut(BaseModel):
     # Module 19 §8 — set by workspace_sync after a code edit; "error" blocks every build.
     workspace_parse_status: str = "ok"
     workspace_parse_errors: list[dict] | None = None
+    # File Watcher §7 — recipient for watch detection/auto-relaunch alerts (None = not configured).
+    watch_alert_email: str | None = None
 
 
 class DatasetCreate(BaseModel):

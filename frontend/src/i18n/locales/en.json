@@ -368,6 +368,8 @@
     "noWatches": "No watch configured.",
     "noEvents": "No event yet.",
     "rowsImported": "{{count}} row(s)",
+    "pipelineTriggered": "Pipeline relaunched (run #{{id}})",
+    "pipelineTriggerFailed": "Pipeline relaunch failed: {{error}}",
     "complete": "complete",
     "incomplete": "incomplete",
     "colSla": "SLA",
@@ -398,6 +400,7 @@
       "stableDelay": "Stability delay (seconds)",
       "controlSuffix": "Control file suffix",
       "writeMode": "Write mode (inherited from the import)",
+      "triggerPipelineRun": "Automatically relaunch the pipeline (dev environment) after each successful import",
       "test": "Test",
       "testing": "Testing…",
       "testFailed": "Test failed.",
@@ -728,6 +731,13 @@
       "weekdays": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
       "saved": "Schedule saved.",
       "editHint": "Changing the schedule on a deployed project requires a redeploy to take effect."
+    },
+    "watchEmail": {
+      "label": "Watch alert",
+      "notConfigured": "not configured",
+      "placeholder": "alerts@example.com",
+      "hint": "Receives an e-mail on every file automatically detected/imported and every automatic pipeline relaunch by a watch on this project.",
+      "saved": "Alert address saved."
     },
     "noProjects": "No medallion projects.",
     "folders": {

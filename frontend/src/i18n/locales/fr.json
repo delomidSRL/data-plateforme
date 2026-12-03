@@ -368,6 +368,8 @@
     "noWatches": "Aucune surveillance configurée.",
     "noEvents": "Aucun événement pour le moment.",
     "rowsImported": "{{count}} ligne(s)",
+    "pipelineTriggered": "Pipeline relancé (run #{{id}})",
+    "pipelineTriggerFailed": "Relance du pipeline échouée : {{error}}",
     "complete": "complet",
     "incomplete": "incomplet",
     "colSla": "SLA",
@@ -398,6 +400,7 @@
       "stableDelay": "Délai de stabilité (secondes)",
       "controlSuffix": "Suffixe du fichier témoin",
       "writeMode": "Mode d'écriture (hérité de l'import)",
+      "triggerPipelineRun": "Relancer automatiquement le pipeline (environnement dev) après chaque import réussi",
       "test": "Tester",
       "testing": "Test…",
       "testFailed": "Test impossible.",
@@ -728,6 +731,13 @@
       "weekdays": ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"],
       "saved": "Planification enregistrée.",
       "editHint": "Un changement de planification sur un projet déployé nécessite un redéploiement pour prendre effet."
+    },
+    "watchEmail": {
+      "label": "Alerte surveillance",
+      "notConfigured": "non configurée",
+      "placeholder": "alertes@exemple.com",
+      "hint": "Reçoit un e-mail à chaque fichier détecté/importé automatiquement et à chaque relancement du pipeline par une surveillance de ce projet.",
+      "saved": "Adresse d'alerte enregistrée."
     },
     "noProjects": "Aucun projet médaillon.",
     "folders": {

@@ -128,6 +128,11 @@ class MedallionProject(Base):
     workspace_parse_errors: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
+    # File Watcher extension — recipient for watch detection/auto-relaunch alerts
+    # (services/watch_notify.py's notify_project_email), separate from Module 5's admin-gated
+    # NotificationChannel (which is incident-only and not scoped to a successful "imported").
+    watch_alert_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     # Module 17 — object_store_source_id, warehouse_source_id, airflow_instance_id, target,
     # schedule, dag_id, dag_file_path, status and active_version_id used to be columns here;
     # they now live on ProjectEnvironmentBinding, one row per (project, environment) — a

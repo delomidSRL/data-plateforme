@@ -1,12 +1,14 @@
 """Module 6 extension — File Watcher. A FileWatch never redeclares schema/target: it points at
 an already-validated FileImport (FK, referenced never altered — §0 "non régressif") and answers
 one question on a schedule: has a new, complete file matching this pattern appeared? If so it
-replays the existing M6 import contract (services/file_watch.py + file_import.py) — no file ever
-reaches Airflow (§0/§2 invariant, inherited from Module 6)."""
+replays the existing M6 import contract (services/file_watch.py + file_import.py) and, only if
+`trigger_pipeline_run` is set, relaunches the owning project's home/dev pipeline — a file still
+never reaches Airflow on its own (§0/§2 invariant, inherited from Module 6); the relaunch is an
+explicit opt-in, never implied by the import itself."""
 import enum
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -106,6 +108,11 @@ class FileWatch(Base):
     # écriture (Décision G)
     write_mode: Mapped[FileWatchWriteMode] = mapped_column(Enum(FileWatchWriteMode, name="file_watch_write_mode"), nullable=False)
 
+    # relance automatique du pipeline (dev/home uniquement, jamais prod — geste explicite
+    # ailleurs) après un import "imported" réussi. server_default=false : non régressif, aucun
+    # watch existant ne commence à relancer quoi que ce soit tout seul après cette migration.
+    trigger_pipeline_run: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+
     # état
     status: Mapped[FileWatchStatus] = mapped_column(Enum(FileWatchStatus, name="file_watch_status"), default=FileWatchStatus.active, nullable=False)
     last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -148,3 +155,9 @@ class FileWatchEvent(Base):
 
     # Étape 3 — acquittement des incidents (aligné sur les alertes Module 5)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # relance automatique du pipeline — renseigné uniquement sur un event outcome="imported"
+    # dont le watch a trigger_pipeline_run=true ; jamais sur les autres outcomes.
+    pipeline_triggered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_runs.id", ondelete="SET NULL"), nullable=True)
+    pipeline_trigger_error: Mapped[str | None] = mapped_column(Text, nullable=True)

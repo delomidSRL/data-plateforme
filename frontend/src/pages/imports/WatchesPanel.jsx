@@ -12,11 +12,16 @@ const NOTIFIABLE_OUTCOMES = new Set(["absent_sla", "drift_rejected", "fetch_erro
 
 function eventDetail(e, t) {
   // §5.5 — journal enrichi : lignes+cast_errors sur imported, message explicite sur
-  // drift_rejected/fetch_error.
+  // drift_rejected/fetch_error. §7 — relance pipeline (succès ou échec) ajoutée sur imported.
   if (e.outcome === "imported") {
     const parts = [t("watches.rowsImported", { count: e.rows_imported ?? 0 })];
     if (e.cast_errors && Object.keys(e.cast_errors).length > 0) {
       parts.push(Object.entries(e.cast_errors).map(([col, count]) => t("watches.castErrors", { count, column: col })).join(", "));
+    }
+    if (e.pipeline_triggered) {
+      parts.push(t("watches.pipelineTriggered", { id: e.pipeline_run_id }));
+    } else if (e.pipeline_trigger_error) {
+      parts.push(t("watches.pipelineTriggerFailed", { error: e.pipeline_trigger_error }));
     }
     return parts.join(" · ");
   }

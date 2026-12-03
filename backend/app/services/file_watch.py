@@ -1,13 +1,19 @@
 """Module 6 extension §4.3/§5.3/§6.3 — file watcher core: scrutation, completeness,
 deduplication, triggering the real M6 reimport on a genuinely new/complete file with a safe-
-failure drift guard, and (Étape 3) an arrival SLA check + incident notification. No file is
-ever handed to Airflow (§0/§2 invariant, inherited unchanged from Module 6).
+failure drift guard, and (Étape 3) an arrival SLA check + incident notification. A file is
+never handed to Airflow on its own (§0/§2 invariant, inherited unchanged from Module 6) — the
+new automatic-relaunch extension (§7) is an explicit opt-in per watch (`trigger_pipeline_run`),
+never implied by the import.
 
 Deliberately fully synchronous (matches file_import.py's own style): the only async entry
 point is watch_loop() in app/main.py, which offloads the whole tick to a thread via
 run_in_threadpool so a slow scan (e.g. a stable_size delay, or a real import) never blocks the
-event loop / the rest of the app's request handling.
+event loop / the rest of the app's request handling. The pipeline relaunch (§7) needs an async
+Airflow API call (services/pipeline_trigger.py) — bridged with asyncio.run(), safe here since
+this thread has no event loop of its own, same direction `main.py`'s own sync/async boundary
+already crosses, just the other way.
 """
+import asyncio
 import hashlib
 import logging
 import time
@@ -20,12 +26,71 @@ from app.core.config import get_settings
 from app.db.session import SessionLocal, engine
 from app.models.file_import import FileImport
 from app.models.file_watch import CompletenessStrategy, FileWatch, FileWatchEvent, FileWatchStatus, PostProcessMode, WatchOutcome, WatchSeverity
+from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
+from app.schemas.medallion import RunTriggerRequest
 from app.services import file_import as file_import_service
+from app.services import pipeline_trigger
 from app.services import watch_notify
 from app.services import watch_transport
 from app.services.watch_transport import WatchTransportError
 
 logger = logging.getLogger("app.file_watch")
+
+
+def resolve_project_for_import(db: Session, fi: FileImport) -> MedallionProject | None:
+    """§6.5/§7 — "une surveillance pointe le projet de son import" : FileImport carries no
+    project_id itself (a target table isn't owned by one project — imports.* is a generic
+    staging area). Walks target_source_id/schema/table -> a bronze MedallionDataset's own
+    source_id/source_object to find which project references it. Zero or more than one match
+    is treated as "no single project" — a shared or not-yet-wired staging table has no one
+    project to notify or relaunch. Shared with watch_notify.py (was duplicated there)."""
+    if not fi.target_table:
+        return None
+    source_object = f"{fi.target_schema}.{fi.target_table}"
+    rows = (
+        db.query(MedallionDataset.project_id)
+        .filter(
+            MedallionDataset.layer == MedallionLayer.bronze,
+            MedallionDataset.source_id == fi.target_source_id,
+            MedallionDataset.source_object == source_object,
+        )
+        .distinct()
+        .all()
+    )
+    project_ids = {r[0] for r in rows}
+    if len(project_ids) != 1:
+        return None
+    return db.get(MedallionProject, project_ids.pop())
+
+
+def _trigger_pipeline_relaunch(db: Session, fi: FileImport, project: MedallionProject | None, event: FileWatchEvent) -> None:
+    """§7 — best-effort, synchronous wrapper around the async Airflow trigger. Never raises:
+    a relaunch failure is recorded onto `event` (pipeline_triggered=False,
+    pipeline_trigger_error=...) and never affects the import's own outcome, matching
+    scan_watch's own "never raises past this function" discipline. `project` is resolved once
+    by the caller (scan_watch) and reused for the e-mail alert right after — avoids resolving
+    it twice per tick."""
+    if project is None:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = "Projet médaillon introuvable ou ambigu pour cet import — relance annulée."
+        return
+    try:
+        binding = project.home_binding
+    except RuntimeError as exc:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)
+        return
+    try:
+        runs = asyncio.run(pipeline_trigger.trigger_run(db, project, binding, RunTriggerRequest()))
+        event.pipeline_triggered = True
+        event.pipeline_run_id = runs[0].id if runs else None
+    except pipeline_trigger.PipelineTriggerError as exc:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)[:2000]
+    except Exception as exc:
+        logger.warning("file_watch: pipeline relaunch failed for import %s: %s", fi.id, exc, exc_info=True)
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)[:2000]
 
 # §6.3 — arrival SLA: how far back/forward the brute-force cron search looks for a matching
 # minute. No croniter/cron dependency (§1 "aucune dépendance nouvelle") — cron has 1-minute
@@ -252,6 +317,11 @@ def scan_watch(db: Session, watch: FileWatch) -> None:
         db.commit()
         return
 
+    # §7 — resolved once per tick, reused for both the relaunch target and the project's own
+    # alert e-mail below. None is a normal outcome (ambiguous/unwired staging table), handled
+    # gracefully by both call sites.
+    project = resolve_project_for_import(db, fi)
+
     settings = get_settings()
     new_events: list[FileWatchEvent] = []  # §6.4 — every notifiable event from THIS tick, sent as one grouped digest per channel at the end
 
@@ -308,12 +378,25 @@ def scan_watch(db: Session, watch: FileWatch) -> None:
         result = file_import_service.watch_reimport(db, fi, ref.name, content)
 
         if result["outcome"] == "imported":
-            db.add(FileWatchEvent(
+            imported_event = FileWatchEvent(
                 watch_id=watch.id, file_name=ref.name, file_checksum=checksum, file_size=ref.size,
                 outcome=WatchOutcome.imported, rows_imported=result["row_count"], cast_errors=result["cast_errors"],
                 file_import_reimport_ref=result["imported_at"],
                 severity=WatchSeverity.warning if result["cast_errors"] else WatchSeverity.info,
-            ))
+            )
+            db.add(imported_event)
+            # §7 — opt-in automatic relaunch, home/dev binding only (never prod — that stays an
+            # explicit gesture elsewhere). Commit the import itself first: a relaunch failure
+            # must never roll back or block the import that already genuinely succeeded.
+            db.commit()
+            if watch.trigger_pipeline_run:
+                _trigger_pipeline_relaunch(db, fi, project, imported_event)
+                db.commit()
+            # §6.4/§7 — always surfaced to the per-tick digest, success or not: the email
+            # alert ("à chaque détection ET à chaque relancement") needs every imported event,
+            # not just incidents (unlike the Module-5 channel digest below, which still filters
+            # to incidents only via _NOTIFIABLE_OUTCOMES).
+            new_events.append(imported_event)
             watch.last_triggered_at = datetime.now(timezone.utc)
             watch.consecutive_failures = 0
         elif result["outcome"] == "drift":
@@ -362,9 +445,16 @@ def scan_watch(db: Session, watch: FileWatch) -> None:
 
     # §6.4 — one grouped digest per channel for everything notifiable this tick.
     try:
-        watch_notify.notify_events(db, watch, fi, new_events)
+        watch_notify.notify_events(db, watch, fi, new_events, project=project)
     except Exception:
         logger.warning("file_watch: notification dispatch failed for watch %s", watch.id, exc_info=True)
+
+    # §7 — the project's own dedicated alert e-mail, independent of the Module-5 channel
+    # digest above: fires on every successful detection/import and on each relaunch attempt.
+    try:
+        watch_notify.notify_project_email(db, watch, fi, project, new_events)
+    except Exception:
+        logger.warning("file_watch: project alert e-mail failed for watch %s", watch.id, exc_info=True)
 
 
 def poll_due_watches() -> int:

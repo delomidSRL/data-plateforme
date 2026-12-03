@@ -26,6 +26,7 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
   const [pattern, setPattern] = useState("");
   const [patternType, setPatternType] = useState("glob");
   const [pollIntervalSeconds, setPollIntervalSeconds] = useState(300);
+  const [triggerPipelineRun, setTriggerPipelineRun] = useState(false);
   const [completeness, setCompleteness] = useState("stable_size");
   const [stableDelay, setStableDelay] = useState(30);
   const [controlSuffix, setControlSuffix] = useState(".done");
@@ -84,6 +85,7 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
         completeness_strategy: completeness, stable_size_delay_seconds: stableDelay, control_file_suffix: controlSuffix,
         post_process: "record_only",
         arrival_cron: effectiveCron(), arrival_grace_minutes: slaEnabled ? graceMinutes : null,
+        trigger_pipeline_run: triggerPipelineRun,
       });
       onCreated(created);
     } catch (err) {
@@ -182,6 +184,11 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
       <Field label={t("watches.drawer.writeMode")}>
         <div style={{ fontFamily: "var(--font-m)", fontSize: 13, color: "var(--text-muted)" }}>{fileImport.write_mode}</div>
       </Field>
+
+      <div className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <input type="checkbox" checked={triggerPipelineRun} onChange={(e) => setTriggerPipelineRun(e.target.checked)} />
+        <label style={{ fontSize: 13.5 }}>{t("watches.drawer.triggerPipelineRun")}</label>
+      </div>
 
       <div className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <input type="checkbox" checked={slaEnabled} onChange={(e) => setSlaEnabled(e.target.checked)} />

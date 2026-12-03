@@ -91,6 +91,7 @@ def create_watch(payload: WatchCreate, db: Session = Depends(get_db), current_us
         post_process=payload.post_process, done_target=payload.done_target, error_target=payload.error_target,
         write_mode=FileWatchWriteMode(payload.write_mode),
         arrival_cron=payload.arrival_cron, arrival_grace_minutes=payload.arrival_grace_minutes,
+        trigger_pipeline_run=payload.trigger_pipeline_run,
         status=FileWatchStatus.active,
     )
     db.add(watch)
@@ -164,6 +165,7 @@ def update_watch(watch_id: int, payload: WatchUpdate, db: Session = Depends(get_
     watch.write_mode = FileWatchWriteMode(payload.write_mode)
     watch.arrival_cron = payload.arrival_cron
     watch.arrival_grace_minutes = payload.arrival_grace_minutes
+    watch.trigger_pipeline_run = payload.trigger_pipeline_run
     db.commit()
     db.refresh(watch)
     return _watch_out(db, watch)

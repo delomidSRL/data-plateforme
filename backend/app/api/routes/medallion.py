@@ -109,6 +109,7 @@ from app.services.superset_instances import get_superset_config
 from app.services.medallion_crud import create_dataset_internal, validate_lineage
 from app.services.medallion_deploy import build_project
 from app.services.medallion_stats import build_ref_map, list_columns
+from app.services import pipeline_trigger
 from app.services import run_status
 
 logger = logging.getLogger("app.medallion")
@@ -1561,61 +1562,13 @@ async def restore_version(vid: int, payload: RestoreRequest, db: Session = Depen
 
 async def _trigger_run(db: Session, project: MedallionProject, binding: ProjectEnvironmentBinding, payload: RunTriggerRequest) -> list[MedallionRun]:
     """Module 20 — generalized "Exécuter maintenant", shared by the home-alias route and the
-    explicit-environment one, same split as _build_binding. Everything infra-shaped is read
-    from `binding`, never `project` directly — the only way this correctly runs a NON-home
-    binding too."""
-    if not binding.dag_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Déployez cet environnement avant de l'exécuter.")
-
-    target = _resolve_binding_deploy_target(db, project, binding)
-    airflow_conf = target.airflow
-
-    # A DAG with no schedule stays paused after deploy by design (Module 3 correctif — a
-    # manual project rests paused between runs). But Airflow's scheduler never executes ANY
-    # run, including this manually-triggered one, while its DAG is paused — it would just sit
-    # in "queued" forever with no visible error. "Exécuter maintenant" is exactly the case
-    # where that pause must be lifted for the trigger to actually do anything.
+    explicit-environment one, same split as _build_binding. Thin HTTP wrapper: the actual logic
+    now lives in services/pipeline_trigger.py (also called by file_watch.py's automatic
+    relaunch, which has no HTTPException/request context of its own)."""
     try:
-        dag = await airflow_api.get_dag(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id)
-        if dag is not None and dag.get("is_paused"):
-            await airflow_api.set_dag_paused(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, False)
-    except airflow_api.AirflowAPIError:
-        pass  # best-effort — if this fails, trigger_dag_run below will surface its own clear error
-
-    dates = [None]
-    if payload.backfill_from and payload.backfill_to:
-        if payload.backfill_to < payload.backfill_from:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="La date de fin doit suivre la date de début.")
-        span = (payload.backfill_to - payload.backfill_from).days
-        dates = [payload.backfill_from + timedelta(days=i) for i in range(span + 1)]
-
-    # UX ask — per-node run history (GET .../run-history) must also show an ordinary
-    # "Exécuter maintenant"/scheduled run, not only RUN-button clicks: an unscoped run
-    # touches every node, so it gets the same kind of node_plan a targeted one does.
-    datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
-    structured = payload_structure.bulk_structured(db, datasets)
-    structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
-    full_scope = run_scope.compute_full_scope(datasets, structured_bronze_ids)
-
-    runs = []
-    for d in dates:
-        logical_date = datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc) if d else None
-        try:
-            result = await airflow_api.trigger_dag_run(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, logical_date)
-        except airflow_api.AirflowAPIError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
-
-        run = MedallionRun(
-            project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
-            node_plan={"target_key": "full", **full_scope},
-        )
-        db.add(run)
-        runs.append(run)
-
-    db.commit()
-    for r in runs:
-        db.refresh(r)
-    return runs
+        return await pipeline_trigger.trigger_run(db, project, binding, payload)
+    except pipeline_trigger.PipelineTriggerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
 @router.post("/{pid}/run", response_model=list[RunOut], status_code=status.HTTP_201_CREATED)

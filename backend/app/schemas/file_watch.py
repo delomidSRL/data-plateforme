@@ -27,6 +27,9 @@ class WatchBase(BaseModel):
     # set behaves as if neither were (check_sla requires both, services/file_watch.py).
     arrival_cron: str | None = Field(default=None, max_length=120)
     arrival_grace_minutes: int | None = Field(default=None, ge=0, le=1440)
+    # §7 — opt-in automatic relaunch of the owning project's home/dev pipeline after a
+    # successful "imported" outcome. Never prod — that stays an explicit gesture elsewhere.
+    trigger_pipeline_run: bool = False
 
 
 class WatchCreate(WatchBase):
@@ -78,6 +81,7 @@ class WatchOut(BaseModel):
     write_mode: str
     arrival_cron: str | None = None
     arrival_grace_minutes: int | None = None
+    trigger_pipeline_run: bool = False
 
     status: str
     last_poll_at: datetime | None = None
@@ -108,6 +112,9 @@ class WatchEventOut(BaseModel):
     severity: str
     error: str | None = None
     acknowledged_at: datetime | None = None
+    pipeline_triggered: bool = False
+    pipeline_run_id: int | None = None
+    pipeline_trigger_error: str | None = None
 
 
 class WatchTestCandidateOut(BaseModel):
