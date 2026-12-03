@@ -958,7 +958,14 @@
       "copyButton": "Kopiëren",
       "copying": "Kopiëren…",
       "copySuccess": "Flow succesvol gekopieerd.",
-      "copyFailed": "Kan deze flow niet kopiëren."
+      "copyFailed": "Kan deze flow niet kopiëren.",
+      "renameTitle": "Naamconflict",
+      "renameHint": "Kies een nieuwe naam voor elk conflicterend dataset en probeer opnieuw.",
+      "renameUsedBy": "al in gebruik door project « {{project}} »",
+      "renamePlaceholder": "Nieuwe naam",
+      "renameApply": "Toepassen en opnieuw proberen",
+      "renameApplying": "Toepassen…",
+      "renameFailed": "Kan deze naamswijziging niet toepassen."
     },
     "preflight": {
       "title": "Voor het starten",

@@ -958,7 +958,14 @@
       "copyButton": "Copy",
       "copying": "Copying…",
       "copySuccess": "Flow copied successfully.",
-      "copyFailed": "Could not copy this flow."
+      "copyFailed": "Could not copy this flow.",
+      "renameTitle": "Name conflict",
+      "renameHint": "Pick a new name for each conflicting dataset, then retry.",
+      "renameUsedBy": "already used by project \"{{project}}\"",
+      "renamePlaceholder": "New name",
+      "renameApply": "Apply and retry",
+      "renameApplying": "Applying…",
+      "renameFailed": "Could not apply this rename."
     },
     "preflight": {
       "title": "Before launching",

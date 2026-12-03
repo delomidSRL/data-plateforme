@@ -7,6 +7,7 @@ import { Badge } from "../../components/ui/Badge.jsx";
 import { Icon } from "../../components/icons.jsx";
 import * as medallionApi from "../../api/medallion.js";
 import * as importsApi from "../../api/imports.js";
+import BundleConflictResolver from "./BundleConflictResolver.jsx";
 
 const REQUIRED_BUNDLE_KEYS = ["project_name", "datasets", "structurations", "macros", "dq_flags", "bronze_hints"];
 
@@ -46,6 +47,7 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
   // Step 4 — commit
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [conflicts, setConflicts] = useState(null); // 409 (see project_portability.py) -- resolved in place via BundleConflictResolver
 
   const minioSources = sources.filter((s) => s.type === "minio");
   const pgSources = sources.filter((s) => s.type === "postgresql");
@@ -144,7 +146,11 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
       });
       onCreated(project);
     } catch (err) {
-      setError(err.message || t("medallion.importWizard.commitFailed"));
+      if (err.status === 409 && err.detail?.conflicts?.length) {
+        setConflicts(err.detail.conflicts);
+      } else {
+        setError(err.message || t("medallion.importWizard.commitFailed"));
+      }
     } finally {
       setBusy(false);
     }
@@ -316,9 +322,16 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
               <strong>{t("medallion.wizard.dbtProjectName")} :</strong> {dbtProjectName}
             </div>
           </div>
+          {conflicts && (
+            <BundleConflictResolver
+              conflicts={conflicts} bundle={bundle}
+              onCancel={() => setConflicts(null)}
+              onResolved={(newBundle) => { setBundle(newBundle); setConflicts(null); }}
+            />
+          )}
           <div className="modal-actions">
             <Button type="button" variant="ghost" onClick={() => setStep(3)} disabled={busy}>{t("medallion.importWizard.previous")}</Button>
-            <Button type="button" disabled={busy} onClick={commit}>
+            <Button type="button" disabled={busy || !!conflicts} onClick={commit}>
               {busy ? t("medallion.importWizard.creating") : t("medallion.importWizard.createProject")}
             </Button>
           </div>

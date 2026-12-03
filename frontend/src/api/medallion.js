@@ -16,6 +16,12 @@ export const importProject = (payload) => apiFetch(`${base}/import`, { method: "
 export const getDatasetsFlow = (pid, datasetIds) => apiFetch(`${base}/${pid}/datasets/flow?ids=${datasetIds.join(",")}`);
 export const exportFlowBundle = (pid, datasetIds) => apiFetch(`${base}/${pid}/export?dataset_ids=${datasetIds.join(",")}`);
 export const copyFlowIntoProject = (targetPid, bundle) => apiFetch(`${base}/${targetPid}/import-flow`, { method: "POST", body: bundle });
+// Flow-copy — resolves a 409 collision (err.detail.conflicts, see
+// project_portability._check_name_collisions/_check_cross_project_table_collisions) in-place:
+// renames one conflicting dataset inside the not-yet-committed bundle and returns the updated
+// bundle, ready to resubmit to copyFlowIntoProject/importProject.
+export const renameBundleDataset = (bundle, layer, oldName, newName) =>
+  apiFetch(`${base}/bundle/rename-dataset`, { method: "POST", body: { bundle, layer, old_name: oldName, new_name: newName } });
 export const getProject = (pid) => apiFetch(`${base}/${pid}`);
 export const updateProject = (pid, payload) => apiFetch(`${base}/${pid}`, { method: "PUT", body: payload });
 export const deleteProject = (pid) => apiFetch(`${base}/${pid}`, { method: "DELETE" });

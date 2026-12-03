@@ -173,10 +173,83 @@ def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: Me
     return project
 
 
+_REF_PATTERN = r"ref\(\s*(['\"]){name}\1\s*\)"
+_SOURCE_BRONZE_PATTERN = r"source\(\s*(['\"])bronze\1\s*,\s*(['\"]){name}\2\s*\)"
+
+
+def rename_bundle_dataset(bundle: ProjectExportBundle, layer: MedallionLayer, old_name: str, new_name: str) -> ProjectExportBundle:
+    """Flow-copy feature — resolves a 409 collision (_check_name_collisions/
+    _check_cross_project_table_collisions) in-place, before retrying the copy, instead of
+    sending the user away to rename something by hand. Safe in a way an after-the-fact rename
+    of an already-materialized bronze dataset is NOT (see medallion_crud's plain `update_dataset`
+    — never touches the physical table, which is exactly the trap the French 409 message's own
+    wording risks leading a bronze rename into): nothing has been created in the destination
+    yet, every reference is still just text inside a bundle that hasn't been submitted.
+
+    Propagates the rename to:
+    - the dataset's own `name` (whichever entry in `bundle.datasets` matches `(layer,
+      old_name)` — a no-op if none does, e.g. the user already fixed it);
+    - for a bronze dataset, its `bronze_hints[].target_table` — recomputed from `new_name` the
+      same way _auto_copy_bronze_file_import now derives it (ds.name, not original.name), so
+      the destination table the automatic carry-over (or the manual-reimport fallback lookup)
+      targets stays in lockstep with the rename;
+    - every OTHER dataset's `sql` in the same bundle that references the old name through the
+      dbt conventions this platform writes everywhere (dbt_test_renderer.py/payload_structure.py):
+      `{{ source('bronze', '<name>') }}`, `{{ ref('<name>') }}`, and a structured bronze's own
+      synthetic-stage refs `{{ ref('01_unpacked_<name>') }}` / `{{ ref('02_typed_<name>') }}`.
+      Text-based, same technique already used for macro-reference detection in
+      build_export_bundle — a name referenced some other way (a dbt variable, a macro) would
+      be missed, same class of limitation already accepted there.
+
+    A renamed name can still collide with something else — intentionally not re-validated
+    here: the caller always retries the same commit path afterward, which re-runs both
+    collision checks and raises a fresh, equally actionable 409 if so."""
+    target = next((d for d in bundle.datasets if d.layer == layer and d.name == old_name), None)
+    if target is None:
+        return bundle
+
+    # Replacement is a callable, not a template string, so `new_name` is inserted literally —
+    # no backslash-escaping dance for `\1`-style backreferences (re.sub only special-cases
+    # those in a plain string repl, never in a function one).
+    escaped_old = re.escape(old_name)
+    # Bronze is only ever referenced via source('bronze', ...) or its own synthetic stage
+    # refs — NEVER a plain ref(<name>) (that's reserved for real dbt models, i.e. silver/gold).
+    # Branching on `layer` here isn't optional: (layer, name) pairs are unique PER LAYER, not
+    # globally, so a bronze and a silver dataset can legally share the same name string — if a
+    # bronze rename also ran the plain-ref() substitution, it would wrongly rewrite an
+    # unrelated silver/gold dataset's own self-reference just because the text matched.
+    if layer == MedallionLayer.bronze:
+        patterns = [
+            (_SOURCE_BRONZE_PATTERN.format(name=escaped_old), lambda m: f"source({m.group(1)}bronze{m.group(1)}, {m.group(2)}{new_name}{m.group(2)})"),
+            (_REF_PATTERN.format(name=f"01_unpacked_{escaped_old}"), lambda m: f"ref({m.group(1)}01_unpacked_{new_name}{m.group(1)})"),
+            (_REF_PATTERN.format(name=f"02_typed_{escaped_old}"), lambda m: f"ref({m.group(1)}02_typed_{new_name}{m.group(1)})"),
+        ]
+    else:
+        patterns = [(_REF_PATTERN.format(name=escaped_old), lambda m: f"ref({m.group(1)}{new_name}{m.group(1)})")]
+
+    for d in bundle.datasets:
+        if not d.sql:
+            continue
+        sql = d.sql
+        for pattern, repl in patterns:
+            sql = re.sub(pattern, repl, sql)
+        d.sql = sql
+
+    target.name = new_name
+    if layer == MedallionLayer.bronze:
+        hint = next((h for h in bundle.bronze_hints if h.dataset_local_id == target.local_id), None)
+        if hint is not None:
+            hint.target_table = file_import_service.derive_table_name(new_name)
+    return bundle
+
+
 def _check_name_collisions(db: Session, project: MedallionProject, wanted: list[tuple[MedallionLayer, str]]) -> None:
     """Decision actée avec l'utilisateur — un (layer, name) déjà présent dans le projet CIBLE
     bloque la copie (pas de renommage automatique silencieux) : message listant chaque
-    conflit pour que l'utilisateur renomme et réessaie."""
+    conflit pour que l'utilisateur renomme et réessaie. `detail` est structuré
+    ({message, conflicts: [{layer, name}]}) — même convention que medallion_workspace.py — pour
+    que le frontend puisse proposer de renommer directement (voir rename_bundle_dataset)
+    plutôt que d'afficher juste une phrase."""
     if not wanted:
         return
     names = {n for _, n in wanted}
@@ -186,11 +259,15 @@ def _check_name_collisions(db: Session, project: MedallionProject, wanted: list[
         .filter(MedallionDataset.project_id == project.id, MedallionDataset.name.in_(names))
         .all()
     }
-    conflicts = sorted(f"{layer.value}/{name}" for layer, name in existing if (layer, name) in set(wanted))
+    conflicts = sorted(((layer, name) for layer, name in existing if (layer, name) in set(wanted)), key=lambda c: (c[0].value, c[1]))
     if conflicts:
+        labels = ", ".join(f"{layer.value}/{name}" for layer, name in conflicts)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"« {project.name} » a déjà un dataset du même nom dans la même couche : {', '.join(conflicts)}. Renommez-le avant de réessayer.",
+            detail={
+                "message": f"« {project.name} » a déjà un dataset du même nom dans la même couche : {labels}. Renommez-le avant de réessayer.",
+                "conflicts": [{"layer": layer.value, "name": name, "other_project": None} for layer, name in conflicts],
+            },
         )
 
 
@@ -203,7 +280,8 @@ def _check_cross_project_table_collisions(
     never by project. If ANY OTHER project (different id) whose home binding points at the
     SAME warehouse already has a dataset with the same (layer, name), the two would silently
     write to/overwrite the same physical table the moment this one is created. Blocked exactly
-    like _check_name_collisions, naming the conflicting project."""
+    like _check_name_collisions, naming the conflicting project — same structured `detail`
+    shape too."""
     if not wanted:
         return
     names = {n for _, n in wanted}
@@ -220,14 +298,17 @@ def _check_cross_project_table_collisions(
         .all()
     )
     conflicts = sorted(
-        f"{layer.value}/{name} (projet « {other_name} »)"
-        for layer, name, other_name in rows
-        if (layer, name) in set(wanted)
+        ((layer, name, other_name) for layer, name, other_name in rows if (layer, name) in set(wanted)),
+        key=lambda c: (c[0].value, c[1]),
     )
     if conflicts:
+        labels = ", ".join(f"{layer.value}/{name} (projet « {other_name} »)" for layer, name, other_name in conflicts)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ce projet partage l'entrepôt physique d'un autre projet qui a déjà ces tables : {', '.join(conflicts)}. Renommez le dataset concerné ou changez d'entrepôt pour l'un des deux projets.",
+            detail={
+                "message": f"Ce projet partage l'entrepôt physique d'un autre projet qui a déjà ces tables : {labels}. Renommez le dataset concerné ou changez d'entrepôt pour l'un des deux projets.",
+                "conflicts": [{"layer": layer.value, "name": name, "other_project": other_name} for layer, name, other_name in conflicts],
+            },
         )
 
 
@@ -253,7 +334,7 @@ def _upsert_macros_and_flags(db: Session, bundle: ProjectExportBundle) -> None:
 
 
 def _auto_copy_bronze_file_import(
-    db: Session, hint: ExportedBronzeHint, warehouse: DataSource, current_user_id: int,
+    db: Session, hint: ExportedBronzeHint, warehouse: DataSource, current_user_id: int, dataset_name: str,
 ) -> FileImport | None:
     """Flow-copy feature — removes the manual "re-import the source file in the target
     project" step for the common case: the bundle was built on THIS SAME deployment (see
@@ -262,7 +343,12 @@ def _auto_copy_bronze_file_import(
     mode is never auto-replayed here, it still needs a person to confirm the inferred column
     mapping). Fetches the original's archived bytes and replays the import against the
     DESTINATION warehouse, always as write_mode="create" (a brand-new table on that warehouse,
-    whatever write mode the original itself ended up using).
+    whatever write mode the original itself ended up using). `dataset_name` — the bundle's
+    CURRENT name for this dataset (`ds.name`, not `original.name`): identical to the original
+    in the common case (derive_table_name is idempotent on an already-normalized name — see
+    its own docstring), but if the collision-resolution rename step (rename_bundle_dataset)
+    renamed this bronze dataset, the new FileImport's target_table must follow that rename too
+    — it's recomputed from `dataset_name` here the same way hint.target_table was.
 
     Returns None when the automatic path simply doesn't apply (no hint, bundle came from a
     different deployment, original import no longer eligible) — the caller falls back to the
@@ -290,7 +376,7 @@ def _auto_copy_bronze_file_import(
         return file_import_service.create_import_from_bytes(
             db, current_user_id, file_bytes, original.source_file_name,
             original.format.value, original.format_options or {}, warehouse, archive_source,
-            original.name, ImportMode.payload, FileImportWriteMode.create, original.source_location or {},
+            dataset_name, ImportMode.payload, FileImportWriteMode.create, original.source_location or {},
         )
     except file_import_service.FileImportError as exc:
         raise HTTPException(
@@ -315,7 +401,7 @@ def _materialize_bundle_datasets(
             hint = hints_by_local_id.get(ds.local_id)
             if hint is None:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset bronze '{ds.name}' sans indication de fichier source dans le bundle.")
-            fi = _auto_copy_bronze_file_import(db, hint, warehouse, current_user_id)
+            fi = _auto_copy_bronze_file_import(db, hint, warehouse, current_user_id, ds.name)
             if fi is None:
                 fi = (
                     db.query(FileImport)

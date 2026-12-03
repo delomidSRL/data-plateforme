@@ -4,35 +4,65 @@ import { Modal } from "../../components/ui/Modal.jsx";
 import { Button } from "../../components/ui/Button.jsx";
 import { Icon } from "../../components/icons.jsx";
 import * as medallionApi from "../../api/medallion.js";
+import BundleConflictResolver from "./BundleConflictResolver.jsx";
 
 // Flow-copy feature — destination picker for "Copier vers un projet existant", modeled on
 // MoveProjectModal.jsx. Builds the flow's bundle (GET .../export?dataset_ids=...) only once a
 // target is actually chosen, then commits it via POST /{targetPid}/import-flow. A 409
 // collision (same name already in the target, or the cross-project physical-warehouse
-// check — see project_portability.py) comes back as a complete, specific French sentence —
-// shown as-is, no client-side reformatting.
+// check — see project_portability.py) now carries a structured `conflicts` list
+// (err.detail.conflicts) — handed to BundleConflictResolver so the user can rename in place
+// and retry, instead of just reading a dead-end sentence and leaving to fix it by hand.
 export default function CopyFlowToExistingProjectModal({ sourceProjectId, flowDatasetIds, onClose, onCopied }) {
   const { t } = useTranslation();
   const [projects, setProjects] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [conflictState, setConflictState] = useState(null); // { conflicts, bundle, targetProjectId }
 
   useEffect(() => {
     medallionApi.listProjects().then((all) => setProjects(all.filter((p) => p.id !== sourceProjectId))).catch(() => setProjects([]));
   }, [sourceProjectId]);
+
+  const commit = async (targetProjectId, bundle) => {
+    setBusy(true);
+    setError("");
+    try {
+      const target = await medallionApi.copyFlowIntoProject(targetProjectId, bundle);
+      onCopied(target);
+    } catch (err) {
+      if (err.status === 409 && err.detail?.conflicts?.length) {
+        setConflictState({ conflicts: err.detail.conflicts, bundle, targetProjectId });
+      } else {
+        setError(err.message || t("medallion.flowCopy.copyFailed"));
+      }
+      setBusy(false);
+    }
+  };
 
   const copy = async (targetProjectId) => {
     setBusy(true);
     setError("");
     try {
       const bundle = await medallionApi.exportFlowBundle(sourceProjectId, flowDatasetIds);
-      const target = await medallionApi.copyFlowIntoProject(targetProjectId, bundle);
-      onCopied(target);
+      await commit(targetProjectId, bundle);
     } catch (err) {
       setError(err.message || t("medallion.flowCopy.copyFailed"));
       setBusy(false);
     }
   };
+
+  if (conflictState) {
+    return (
+      <Modal title={t("medallion.flowCopy.chooseTargetProject")} onClose={onClose} maxWidth={440}>
+        <BundleConflictResolver
+          conflicts={conflictState.conflicts} bundle={conflictState.bundle}
+          onCancel={() => setConflictState(null)}
+          onResolved={(newBundle) => { const { targetProjectId } = conflictState; setConflictState(null); commit(targetProjectId, newBundle); }}
+        />
+      </Modal>
+    );
+  }
 
   return (
     <Modal title={t("medallion.flowCopy.chooseTargetProject")} onClose={onClose} maxWidth={440}>

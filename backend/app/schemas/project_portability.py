@@ -85,3 +85,17 @@ class ProjectImportCommit(BaseModel):
     warehouse_source_id: int
     airflow_instance_id: int
     superset_instance_id: int | None = None
+
+
+class BundleRenameRequest(BaseModel):
+    """Flow-copy feature — resolves a 409 name collision (see
+    project_portability._check_name_collisions/_check_cross_project_table_collisions)
+    in-place instead of sending the user away to fix it by hand: renames one conflicting
+    dataset INSIDE a not-yet-committed bundle and propagates that rename to every reference to
+    it in the bundle's own SQL — see project_portability.rename_bundle_dataset. Stateless, no
+    project/DB access, pure JSON in/out."""
+
+    bundle: ProjectExportBundle
+    layer: MedallionLayer
+    old_name: str
+    new_name: str = Field(min_length=1, max_length=120)

@@ -34,7 +34,7 @@ from app.models.medallion import (
     WorkspaceParseStatus,
 )
 from app.models.user import User
-from app.schemas.project_portability import ProjectExportBundle, ProjectImportCommit
+from app.schemas.project_portability import BundleRenameRequest, ProjectExportBundle, ProjectImportCommit
 from app.models.dashboard_spec import DashboardSpec
 from app.models.pipeline_plan import PipelinePlan
 from app.models.superset_instance import SupersetInstance
@@ -259,6 +259,21 @@ def get_datasets_flow(
     flow.sort(key=lambda d: (layer_rank(d.layer), d.name))
     seed_set = set(seed_ids)
     return [DatasetFlowNodeOut(id=d.id, layer=d.layer, name=d.name, auto_included=d.id not in seed_set) for d in flow]
+
+
+@router.post("/bundle/rename-dataset", response_model=ProjectExportBundle)
+def rename_bundle_dataset_route(
+    payload: BundleRenameRequest, current_user: User = Depends(get_current_user),
+):
+    """Flow-copy feature — resolves a 409 collision from either /import or /{pid}/import-flow
+    (see project_portability._check_name_collisions/_check_cross_project_table_collisions, both
+    of which now return a structured `detail.conflicts` list for exactly this) without sending
+    the user away to fix it by hand: renames one conflicting dataset INSIDE a not-yet-committed
+    bundle, with the rename propagated to every reference to it in the bundle's own SQL — see
+    project_portability.rename_bundle_dataset. Stateless (no DB write at all): just a JSON
+    transform the caller retries the real commit against afterward. `current_user` only gates
+    this behind login, same as every other medallion route — there's no project to own here."""
+    return project_portability.rename_bundle_dataset(payload.bundle, payload.layer, payload.old_name, payload.new_name)
 
 
 @router.post("/import", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)

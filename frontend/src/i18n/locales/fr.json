@@ -958,7 +958,14 @@
       "copyButton": "Copier",
       "copying": "Copie…",
       "copySuccess": "Flux copié avec succès.",
-      "copyFailed": "Impossible de copier ce flux."
+      "copyFailed": "Impossible de copier ce flux.",
+      "renameTitle": "Conflit de nom",
+      "renameHint": "Choisissez un nouveau nom pour chaque dataset en conflit, puis réessayez.",
+      "renameUsedBy": "déjà utilisé par le projet « {{project}} »",
+      "renamePlaceholder": "Nouveau nom",
+      "renameApply": "Appliquer et réessayer",
+      "renameApplying": "Application…",
+      "renameFailed": "Impossible d'appliquer ce renommage."
     },
     "preflight": {
       "title": "Avant de lancer",
