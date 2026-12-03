@@ -161,6 +161,22 @@ def bronze_closure(datasets: list[MedallionDataset], target_ids: list[int] | Non
     return list(seen.values())
 
 
+def selection_closure(datasets: list[MedallionDataset], seed_ids: list[int]) -> list[MedallionDataset]:
+    """Flow-copy feature — plusieurs nœuds cochés manuellement sur le canvas (pas un seul clic
+    auto-étendu à toute la composante connexe) : chaque dataset sélectionné a besoin de TOUTE
+    sa chaîne amont présente dans la copie (son SQL référence ces modèles via ref()) ; l'aval
+    n'est jamais ajouté automatiquement — un dataset omis de la sélection reste valide sans
+    être copié, alors qu'un AMONT omis casserait le SQL copié une fois dans la cible. Même
+    notion que bronze_closure, toutes couches confondues ; chaque seed id est toujours inclus
+    dans le résultat, même sans aucun amont."""
+    by_id = {d.id: d for d in datasets}
+    seen: dict[int, MedallionDataset] = {}
+    for sid in seed_ids:
+        for d in _upstream_closure(by_id, sid):
+            seen[d.id] = d
+    return list(seen.values())
+
+
 def merge_scopes(scopes: list[RunScope]) -> RunScope:
     """Plusieurs pipelines choisies à la fois (sélection multiple sur le canvas) — un seul
     dagRun borné à l'UNION de leurs chaînes amont respectives, pas un run par pipeline.

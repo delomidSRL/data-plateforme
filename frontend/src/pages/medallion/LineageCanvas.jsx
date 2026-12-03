@@ -176,15 +176,18 @@ function DatasetNode({ data }) {
       )}
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {data.selectionMode && (
-          // UX ask — "Lancer la sélection" : choisir plusieurs pipelines (bronze + sa propre
-          // chaîne amont) à exécuter en une seule fois, sans redéployer. Une checkbox plutôt
-          // qu'une nouvelle couleur de bordure/coche — le bouton RUN (coin haut-gauche) et son
-          // halo de statut gardent leur sens propre, celle-ci n'en est qu'une troisième, sans
-          // ambiguïté visuelle avec les deux autres.
+        {(data.selectionMode || data.flowPickMode) && (
+          // UX ask — "Lancer la sélection" (run) / flow-copy feature (copy) : choisir
+          // plusieurs nœuds sur le canvas en une seule fois. Une checkbox plutôt qu'une
+          // nouvelle couleur de bordure/coche — le bouton RUN (coin haut-gauche) et son halo
+          // de statut gardent leur sens propre, celle-ci n'en est qu'une troisième, sans
+          // ambiguïté visuelle avec les deux autres. Les deux modes sont mutuellement
+          // exclusifs dans l'UI (ProjectDetail.jsx) donc un seul des deux est jamais actif ici.
           <input
-            type="checkbox" checked={!!data.selectedForRun} onClick={(e) => e.stopPropagation()}
-            onChange={() => data.onToggleSelect?.()} style={{ margin: 0, cursor: "pointer" }}
+            type="checkbox" checked={!!(data.flowPickMode ? data.selectedForFlow : data.selectedForRun)}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => (data.flowPickMode ? data.onToggleFlowSelect?.() : data.onToggleSelect?.())}
+            style={{ margin: 0, cursor: "pointer" }}
           />
         )}
         <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".06em", color: "var(--text-muted)", fontFamily: "var(--font-m)" }}>{data.layer}</div>
@@ -307,7 +310,7 @@ export default function LineageCanvas({
   onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode,
   qualityByDataset = {}, publishedByDataset = {}, dashboardByDataset = {}, sqlByDataset = {}, runStatuses = {},
   selectionMode = false, runSelection, onToggleSelect,
-  flowPickMode = false, onPickFlow,
+  flowPickMode = false, flowSelection, onToggleFlowSelect,
 }) {
   const { t, i18n } = useTranslation();
   const ML_OBJECTIVE_LABEL = t("medallion.mlObjectives", { returnObjects: true });
@@ -392,13 +395,15 @@ export default function LineageCanvas({
             runStatus: runStatuses[String(n.id)]?.status, runError: runStatuses[String(n.id)]?.error,
             selectionMode, selectedForRun: runSelection?.has(String(n.id)),
             onToggleSelect: () => onToggleSelect?.(n.id, null),
+            flowPickMode, selectedForFlow: flowSelection?.has(n.id),
+            onToggleFlowSelect: () => onToggleFlowSelect?.(n.id),
             selected: selectedId === n.id,
-            // Flow-copy feature — in flow-pick mode, a click resolves to the whole connected
-            // flow this node belongs to (see flow_selection.connected_component) instead of
-            // either opening the detail panel or toggling run-selection membership. Takes
-            // priority over selectionMode: the two modes are mutually exclusive in the UI
+            // Flow-copy feature — in flow-pick mode, a click toggles this node's own
+            // membership in the manual copy selection (checkbox, like "Lancer la sélection")
+            // rather than opening the detail panel or toggling run-selection. Takes priority
+            // over selectionMode: the two modes are mutually exclusive in the UI
             // (ProjectDetail.jsx never has both toggled on at once).
-            onClick: flowPickMode ? () => onPickFlow?.(n.id)
+            onClick: flowPickMode ? () => onToggleFlowSelect?.(n.id)
               : selectionMode ? () => onToggleSelect?.(n.id, null)
               : () => onSelect(n.id),
           },
@@ -472,7 +477,7 @@ export default function LineageCanvas({
     const laidOutNodes = layoutWithDagre(flowNodes, flowEdges);
     const positionedNodes = laidOutNodes.map((n) => (positionOverrides[n.id] ? { ...n, position: positionOverrides[n.id] } : n));
     return { nodes: positionedNodes, edges: flowEdges };
-  }, [rawNodes, rawEdges, selectedId, onOpenStructuration, onOpenSilverPreview, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode, qualityByDataset, publishedByDataset, dashboardByDataset, sqlByDataset, runStatuses, selectionMode, runSelection, onToggleSelect, flowPickMode, onPickFlow, publishedLabel, dashboardLabel, codeModifiedLabel, i18n.language, t, positionOverrides]);
+  }, [rawNodes, rawEdges, selectedId, onOpenStructuration, onOpenSilverPreview, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine, onRunNode, qualityByDataset, publishedByDataset, dashboardByDataset, sqlByDataset, runStatuses, selectionMode, runSelection, onToggleSelect, flowPickMode, flowSelection, onToggleFlowSelect, publishedLabel, dashboardLabel, codeModifiedLabel, i18n.language, t, positionOverrides]);
 
   const hasCustomLayout = Object.keys(positionOverrides).length > 0;
 

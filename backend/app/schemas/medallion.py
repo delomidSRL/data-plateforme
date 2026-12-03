@@ -218,12 +218,15 @@ class DatasetOut(BaseModel):
 
 class DatasetFlowNodeOut(BaseModel):
     """Flow-copy feature — the flow-pick preview's own lightweight shape (see
-    flow_selection.connected_component): just enough to list what's about to be copied,
-    grouped by layer, before the user picks a destination."""
+    run_scope.selection_closure): just enough to list what's about to be copied, grouped by
+    layer, before the user picks a destination. `auto_included` — this node wasn't one of the
+    ids the user actually checked on the canvas, it was pulled in because something checked
+    depends on it (its upstream closure) — shown distinctly so the count isn't a surprise."""
 
     id: int
     layer: MedallionLayer
     name: str
+    auto_included: bool = False
 
 
 class DatasetColumnOut(BaseModel):

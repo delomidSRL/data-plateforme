@@ -104,7 +104,7 @@ from app.schemas.payload_structuration import (
     StructurationUpdate,
 )
 from app.schemas.file_import import ColumnsOut, FileImportOut, ImportFromObjectStoreCreate, ObjectStoreColumnsRequest
-from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_selection, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
+from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
 from app.services.ai_config import get_ai_config
 from app.services.superset_instances import get_superset_config
 from app.services.medallion_crud import create_dataset_internal, layer_rank, validate_lineage
@@ -229,29 +229,36 @@ def export_project(
     by re-uploading the same source file (the matching UI flow's own bronze_hints).
 
     Flow-copy feature — optional `dataset_ids` (comma-separated real ids, e.g. the ids
-    returned by GET .../datasets/{did}/flow) restricts the bundle to exactly that connected
-    subset instead of the whole project. Omitted — every existing "Exporter le projet" call —
-    behavior is unchanged."""
+    returned by GET .../datasets/flow) restricts the bundle to exactly that selection instead
+    of the whole project. Omitted — every existing "Exporter le projet" call — behavior is
+    unchanged."""
     ids = [int(i) for i in dataset_ids.split(",") if i.strip()] if dataset_ids else None
     return project_portability.build_export_bundle(db, project, dataset_ids=ids)
 
 
-@router.get("/{pid}/datasets/{did}/flow", response_model=list[DatasetFlowNodeOut])
-def get_dataset_flow(
-    did: int, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+@router.get("/{pid}/datasets/flow", response_model=list[DatasetFlowNodeOut])
+def get_datasets_flow(
+    ids: str = Query(...), db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
 ):
-    """Flow-copy feature — flow-pick mode's preview: clicking one node on the canvas resolves
-    to the WHOLE connected pipeline it belongs to (ancestors AND descendants, transitively —
-    see flow_selection.connected_component), before the user picks a destination.
-    get_owned_project (not get_readable_project) — this is the first step of a copy/export-
-    shaped action, same ownership bar as export_project itself."""
-    dataset = db.get(MedallionDataset, did)
-    if dataset is None or dataset.project_id != project.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset introuvable.")
+    """Flow-copy feature — manual multi-select preview: `ids` (comma-separated real dataset
+    ids, every node the user actually checked on the canvas) is expanded with the union of
+    each one's own upstream closure (ancestors only — see run_scope.selection_closure), so
+    every copied SQL's ref()s still resolve once it lands in the destination; downstream
+    consumers are never pulled in automatically. Each returned node is flagged
+    `auto_included` when it wasn't itself checked. get_owned_project (not
+    get_readable_project) — first step of a copy/export-shaped action, same ownership bar as
+    export_project itself."""
+    seed_ids = [int(i) for i in ids.split(",") if i.strip()]
+    if not seed_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Aucun dataset sélectionné.")
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
-    flow = flow_selection.connected_component(datasets, did)
+    by_id = {d.id: d for d in datasets}
+    if any(i not in by_id for i in seed_ids):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset introuvable.")
+    flow = run_scope.selection_closure(datasets, seed_ids)
     flow.sort(key=lambda d: (layer_rank(d.layer), d.name))
-    return [DatasetFlowNodeOut(id=d.id, layer=d.layer, name=d.name) for d in flow]
+    seed_set = set(seed_ids)
+    return [DatasetFlowNodeOut(id=d.id, layer=d.layer, name=d.name, auto_included=d.id not in seed_set) for d in flow]
 
 
 @router.post("/import", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -259,28 +266,34 @@ def import_project(
     payload: ProjectImportCommit, background_tasks: BackgroundTasks,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
-    """Portability's other half — see export_project. Every bronze entity in the bundle must
-    already have a real, `imported` FileImport on this deployment (same target_source_id,
-    same target_table the bundle's own bronze_hints name) before this call: the normal
-    POST /api/imports/ flow, run once per hint, is what the import wizard's own
-    "re-upload each source file" step actually does — this endpoint never uploads or touches
-    file bytes itself, only the medallion metadata built on top of them."""
+    """Portability's other half — see export_project. Every bronze entity in the bundle needs
+    a real, `imported` FileImport on this deployment before this call. Flow-copy feature —
+    when the bundle was built on THIS SAME deployment and the bronze entity's last import is
+    still archived in payload mode, that FileImport is now created automatically from the
+    archived bytes (see project_portability._auto_copy_bronze_file_import), no re-upload
+    needed. Otherwise, same as before: the normal POST /api/imports/ flow, run once per hint,
+    is what the import wizard's own "re-upload each source file" step does — this endpoint
+    itself never uploads or touches file bytes directly, only the medallion metadata built on
+    top of them (plus, now, that one same-deployment shortcut)."""
     return project_portability.commit_import(db, payload, create_project, current_user, background_tasks)
 
 
 @router.post("/{pid}/import-flow", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 def import_flow_into_project(
     payload: ProjectExportBundle, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+    current_user: User = Depends(get_current_user),
 ):
     """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
     import_project (which always creates a brand-new one). `pid` is the DESTINATION project
     (via get_owned_project — same ownership guard as every other project-scoped route);
     `payload` is a bundle built from the SOURCE project, typically via
     GET /{source_pid}/export?dataset_ids=... Same bronze FileImport precondition as
-    import_project, plus two all-or-nothing collision checks (same-name-in-target, and
-    same-physical-warehouse-table-in-another-project) — see
-    project_portability.copy_flow_into_project."""
-    return project_portability.copy_flow_into_project(db, payload, project)
+    import_project (now usually skipped automatically — see
+    project_portability._auto_copy_bronze_file_import), plus two all-or-nothing collision
+    checks (same-name-in-target, and same-physical-warehouse-table-in-another-project) — see
+    project_portability.copy_flow_into_project. `current_user` — attribution for any
+    FileImport the automatic bronze carry-over ends up creating."""
+    return project_portability.copy_flow_into_project(db, payload, project, current_user.id)
 
 
 async def _auto_scaffold_project(project_id: int, binding_id: int) -> None:

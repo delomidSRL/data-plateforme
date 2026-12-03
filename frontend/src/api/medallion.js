@@ -10,10 +10,10 @@ export const createProject = (payload) => apiFetch(`${base}/`, { method: "POST",
 // step, driven client-side via api/imports.js's createImport, same as the normal import flow.
 export const exportProject = (pid) => apiDownload(`${base}/${pid}/export`);
 export const importProject = (payload) => apiFetch(`${base}/import`, { method: "POST", body: payload });
-// Flow-copy — JSON (not a blob download like exportProject), scoped to a connected subset of
-// datasets, fed straight into either ImportProjectWizard (new project) or copyFlowIntoProject
-// (existing project) rather than saved to disk.
-export const getDatasetFlow = (pid, did) => apiFetch(`${base}/${pid}/datasets/${did}/flow`);
+// Flow-copy — JSON (not a blob download like exportProject), scoped to a manually-checked
+// subset of datasets, fed straight into either ImportProjectWizard (new project) or
+// copyFlowIntoProject (existing project) rather than saved to disk.
+export const getDatasetsFlow = (pid, datasetIds) => apiFetch(`${base}/${pid}/datasets/flow?ids=${datasetIds.join(",")}`);
 export const exportFlowBundle = (pid, datasetIds) => apiFetch(`${base}/${pid}/export?dataset_ids=${datasetIds.join(",")}`);
 export const copyFlowIntoProject = (targetPid, bundle) => apiFetch(`${base}/${targetPid}/import-flow`, { method: "POST", body: bundle });
 export const getProject = (pid) => apiFetch(`${base}/${pid}`);

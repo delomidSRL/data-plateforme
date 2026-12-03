@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.models.data_source import DataSource
 from app.models.dbt_macro import DbtMacro
 from app.models.dq_flag_registry import DqFlagRegistryEntry
-from app.models.file_import import FileImport, FileImportStatus
+from app.models.file_import import FileImport, FileImportStatus, FileImportWriteMode, ImportMode
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
 from app.models.payload_structuration import PayloadStructuration
 from app.models.project_environment_binding import ProjectEnvironmentBinding
@@ -19,7 +19,7 @@ from app.schemas.project_portability import (
     ProjectExportBundle,
     ProjectImportCommit,
 )
-from app.services import medallion_crud, payload_structure
+from app.services import file_import as file_import_service, medallion_crud, payload_structure
 
 # Platform built-ins (payload_structure.STRUCTURATION_MACROS) — written unconditionally into
 # every project by dbt_project.generate_project_files, so they already exist on any deployment
@@ -36,8 +36,9 @@ _LAYER_ORDER = {MedallionLayer.bronze: 0, MedallionLayer.silver: 1, MedallionLay
 
 def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: list[int] | None = None) -> ProjectExportBundle:
     """Flow-copy feature — `dataset_ids`, when given, restricts the bundle to exactly that
-    subset (a connected flow, see flow_selection.connected_component) instead of the whole
-    project. Every reference below (local ids, upstream_local_ids, bronze_hints, the
+    subset (a manually-checked selection expanded with its upstream closure, see
+    run_scope.selection_closure) instead of the whole project. Every reference below (local
+    ids, upstream_local_ids, bronze_hints, the
     macro/dq-flag scan) already operates purely on whatever `datasets` turns out to be — no
     other change needed; `upstream_local_ids`' own `if u in local_id_by_real_id` guard already
     drops any edge pointing outside the subset."""
@@ -77,9 +78,16 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
                 .order_by(FileImport.id.desc())
                 .first()
             )
+            # Flow-copy feature — eligible for automatic data carry-over only in payload mode
+            # (the only mode that reloads synchronously with no human mapping-validation step —
+            # see _auto_copy_bronze_file_import); re-validated again at use, this is just
+            # whether it's even worth trying.
+            auto_transferable = fi is not None and fi.import_mode == ImportMode.payload and fi.archive_source_id is not None and bool(fi.archive_path)
             bronze_hints.append(ExportedBronzeHint(
                 dataset_local_id=local_id_by_real_id[d.id], target_table=target_table,
                 suggested_filename=fi.source_file_name if fi else None,
+                source_file_import_id=fi.id if auto_transferable else None,
+                auto_transferable=auto_transferable,
             ))
 
     sql_blob = "\n".join(d.sql for d in datasets if d.sql)
@@ -136,14 +144,14 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
 
     _upsert_macros_and_flags(db, bundle)
     db.flush()
-    _materialize_bundle_datasets(db, project, bundle, payload.warehouse_source_id, warehouse)
+    _materialize_bundle_datasets(db, project, bundle, payload.warehouse_source_id, warehouse, current_user.id)
 
     db.commit()
     db.refresh(project)
     return project
 
 
-def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: MedallionProject) -> MedallionProject:
+def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: MedallionProject, current_user_id: int) -> MedallionProject:
     """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
     commit_import (which always creates a brand-new project). `bundle` is produced by
     build_export_bundle(..., dataset_ids=...) on the SOURCE project and inserted into
@@ -158,7 +166,7 @@ def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: Me
 
     _upsert_macros_and_flags(db, bundle)
     db.flush()
-    _materialize_bundle_datasets(db, project, bundle, warehouse_source_id, warehouse)
+    _materialize_bundle_datasets(db, project, bundle, warehouse_source_id, warehouse, current_user_id)
 
     db.commit()
     db.refresh(project)
@@ -244,8 +252,55 @@ def _upsert_macros_and_flags(db: Session, bundle: ProjectExportBundle) -> None:
             existing.issue_type = f.issue_type
 
 
+def _auto_copy_bronze_file_import(
+    db: Session, hint: ExportedBronzeHint, warehouse: DataSource, current_user_id: int,
+) -> FileImport | None:
+    """Flow-copy feature — removes the manual "re-import the source file in the target
+    project" step for the common case: the bundle was built on THIS SAME deployment (see
+    build_export_bundle) and the bronze entity's last import is still archived in payload mode
+    (the only mode that reloads synchronously, with no human mapping-validation step — typed
+    mode is never auto-replayed here, it still needs a person to confirm the inferred column
+    mapping). Fetches the original's archived bytes and replays the import against the
+    DESTINATION warehouse, always as write_mode="create" (a brand-new table on that warehouse,
+    whatever write mode the original itself ended up using).
+
+    Returns None when the automatic path simply doesn't apply (no hint, bundle came from a
+    different deployment, original import no longer eligible) — the caller falls back to the
+    historical precondition. Once an attempt is actually made (hint says it should be
+    possible) and it fails, raises an HTTPException explaining why instead of silently falling
+    back to a generic "please import manually" message with no context."""
+    if hint.source_file_import_id is None:
+        return None
+    original = db.get(FileImport, hint.source_file_import_id)
+    if original is None or original.status != FileImportStatus.imported or original.import_mode != ImportMode.payload:
+        return None
+    archive_source = db.get(DataSource, original.archive_source_id) if original.archive_source_id else None
+    if archive_source is None or not original.archive_path:
+        return None
+
+    try:
+        file_bytes = file_import_service.fetch_archived(archive_source, original.archive_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Copie automatique du fichier source de '{hint.target_table}' impossible (archive injoignable : {exc}) — réimportez-le manuellement.",
+        ) from exc
+
+    try:
+        return file_import_service.create_import_from_bytes(
+            db, current_user_id, file_bytes, original.source_file_name,
+            original.format.value, original.format_options or {}, warehouse, archive_source,
+            original.name, ImportMode.payload, FileImportWriteMode.create, original.source_location or {},
+        )
+    except file_import_service.FileImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Copie automatique du fichier source de '{hint.target_table}' impossible ({exc}) — réimportez-le manuellement.",
+        ) from exc
+
+
 def _materialize_bundle_datasets(
-    db: Session, project: MedallionProject, bundle: ProjectExportBundle, warehouse_source_id: int, warehouse: DataSource,
+    db: Session, project: MedallionProject, bundle: ProjectExportBundle, warehouse_source_id: int, warehouse: DataSource, current_user_id: int,
 ) -> dict[int, int]:
     """Shared by commit_import and copy_flow_into_project — the layer-ordered dataset-creation
     loop (bronze FileImport precondition, structuration materialization, upstream_local_ids
@@ -260,12 +315,14 @@ def _materialize_bundle_datasets(
             hint = hints_by_local_id.get(ds.local_id)
             if hint is None:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset bronze '{ds.name}' sans indication de fichier source dans le bundle.")
-            fi = (
-                db.query(FileImport)
-                .filter(FileImport.target_source_id == warehouse_source_id, FileImport.target_table == hint.target_table, FileImport.status == FileImportStatus.imported)
-                .order_by(FileImport.id.desc())
-                .first()
-            )
+            fi = _auto_copy_bronze_file_import(db, hint, warehouse, current_user_id)
+            if fi is None:
+                fi = (
+                    db.query(FileImport)
+                    .filter(FileImport.target_source_id == warehouse_source_id, FileImport.target_table == hint.target_table, FileImport.status == FileImportStatus.imported)
+                    .order_by(FileImport.id.desc())
+                    .first()
+                )
             if fi is None:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,

@@ -44,11 +44,24 @@ class ExportedBronzeHint(BaseModel):
     the dataset itself can be created: the physical bronze table name every reference inside
     the bundle already assumes (dataset.name == bronze mirror table == FileImport.target_table,
     the same convention `_sources_yml` requires — see payload_structure.render_unpacked_typed_models),
-    and, when still known, the original file name purely as a human hint in the re-upload wizard."""
+    and, when still known, the original file name purely as a human hint in the re-upload wizard.
+
+    `source_file_import_id`/`auto_transferable` — flow-copy feature, same-deployment copy only
+    (never meaningful once a bundle has been saved to disk and re-uploaded on a DIFFERENT
+    deployment, where this id wouldn't resolve to anything local): when the bronze entity's
+    last import is still archived and was loaded in payload mode (the only mode that reloads
+    synchronously with no human mapping-validation step), the backend fetches those archived
+    bytes and replays the import against the destination itself — see
+    project_portability._auto_copy_bronze_file_import — so the wizard never has to ask the user
+    to re-upload the file by hand. `auto_transferable` is the pre-computed, re-validated-at-use
+    verdict the wizard/preview can trust without re-deriving this eligibility logic itself;
+    `source_file_import_id` is the internal token actually used server-side."""
 
     dataset_local_id: int
     target_table: str
     suggested_filename: str | None = None
+    source_file_import_id: int | None = None
+    auto_transferable: bool = False
 
 
 class ProjectExportBundle(BaseModel):

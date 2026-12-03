@@ -9,12 +9,13 @@ import * as supersetApi from "../../api/superset.js";
 import CopyFlowToExistingProjectModal from "./CopyFlowToExistingProjectModal.jsx";
 import ImportProjectWizard from "./ImportProjectWizard.jsx";
 
-// Flow-copy feature — the hub a flow-pick-mode click opens into: previews the whole connected
-// component (GET .../datasets/{did}/flow, see flow_selection.connected_component) the clicked
-// node belongs to, then offers the two destinations. `instances`/`supersetInstances` are only
-// fetched on demand (the "Créer un nouveau projet" action, same calls ProjectsList.jsx already
-// makes at load) rather than preloaded on every ProjectDetail page visit.
-export default function FlowCopyConfirmModal({ project, datasetId, sources, onClose, onCopied, onCreated }) {
+// Flow-copy feature — the hub the "Valider la sélection" button opens into: previews the
+// manually-checked nodes expanded with their upstream dependencies (GET .../datasets/flow,
+// see run_scope.selection_closure), then offers the two destinations. `instances`/
+// `supersetInstances` are only fetched on demand (the "Créer un nouveau projet" action, same
+// calls ProjectsList.jsx already makes at load) rather than preloaded on every ProjectDetail
+// page visit.
+export default function FlowCopyConfirmModal({ project, datasetIds, sources, onClose, onCopied, onCreated }) {
   const { t } = useTranslation();
   const [flow, setFlow] = useState(null);
   const [error, setError] = useState("");
@@ -22,10 +23,10 @@ export default function FlowCopyConfirmModal({ project, datasetId, sources, onCl
   const [newProjectSeed, setNewProjectSeed] = useState(null); // { bundle, instances, supersetInstances } once loaded
 
   useEffect(() => {
-    medallionApi.getDatasetFlow(project.id, datasetId)
+    medallionApi.getDatasetsFlow(project.id, datasetIds)
       .then(setFlow)
       .catch((err) => setError(err.message || t("medallion.flowCopy.previewFailed")));
-  }, [project.id, datasetId, t]);
+  }, [project.id, datasetIds, t]);
 
   const flowDatasetIds = flow ? flow.map((n) => n.id) : [];
   const counts = flow
@@ -83,6 +84,9 @@ export default function FlowCopyConfirmModal({ project, datasetId, sources, onCl
               <div key={n.id} style={{ fontSize: 12.5, fontFamily: "var(--font-m)", display: "flex", gap: 8 }}>
                 <span style={{ color: "var(--text-muted)", width: 50, flexShrink: 0 }}>{n.layer}</span>
                 <span>{n.name}</span>
+                {n.auto_included && (
+                  <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{t("medallion.flowCopy.autoIncludedBadge")}</span>
+                )}
               </div>
             ))}
           </div>

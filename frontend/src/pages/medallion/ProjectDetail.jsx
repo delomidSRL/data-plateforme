@@ -492,12 +492,34 @@ export default function ProjectDetail({ readOnly = false }) {
     setRunSelection(new Map());
   };
 
-  // Flow-copy feature — a click on a canvas node in flow-pick mode resolves to the whole
-  // connected flow it belongs to (FlowCopyConfirmModal does the fetch+preview), then offers
-  // "copier vers un projet existant" / "créer un nouveau projet". `flowSeedDatasetId` named
-  // distinctly from the existing `importWizardOpen` (per-FILE import drawer) to avoid confusion.
+  // Flow-copy feature — checkbox multi-select on the canvas (same mechanism as "Lancer la
+  // sélection" above), validated into `flowDatasetIds` which mounts FlowCopyConfirmModal (does
+  // the upstream-closure preview fetch), then offers "copier vers un projet existant" /
+  // "créer un nouveau projet". Named distinctly from the existing `importWizardOpen` (per-FILE
+  // import drawer) to avoid confusion.
   const [flowPickMode, setFlowPickMode] = useState(false);
-  const [flowSeedDatasetId, setFlowSeedDatasetId] = useState(null);
+  const [flowSelection, setFlowSelection] = useState(new Set());
+  const [flowDatasetIds, setFlowDatasetIds] = useState(null);
+
+  const toggleFlowSelect = (datasetId) => {
+    setFlowSelection((prev) => {
+      const next = new Set(prev);
+      if (next.has(datasetId)) next.delete(datasetId);
+      else next.add(datasetId);
+      return next;
+    });
+  };
+
+  const exitFlowPickMode = () => {
+    setFlowPickMode(false);
+    setFlowSelection(new Set());
+  };
+
+  const validateFlowSelection = () => {
+    if (flowSelection.size === 0) return;
+    setFlowDatasetIds([...flowSelection]);
+    exitFlowPickMode();
+  };
 
   const doLaunchSelection = async (items) => {
     setNodeRunStatus((prev) => {
@@ -745,7 +767,7 @@ export default function ProjectDetail({ readOnly = false }) {
             >
               {Icon.play()} {selectionMode ? t("medallion.run.selectionCancel") : t("medallion.run.selectionStart")}
             </Button>
-            <Button variant="ghost" className="inline" onClick={() => setFlowPickMode((v) => !v)}>
+            <Button variant="ghost" className="inline" onClick={() => (flowPickMode ? exitFlowPickMode() : setFlowPickMode(true))}>
               {Icon.flow()} {flowPickMode ? t("medallion.flowCopy.pickCancel") : t("medallion.flowCopy.pickStart")}
             </Button>
           </>
@@ -839,8 +861,13 @@ export default function ProjectDetail({ readOnly = false }) {
 
           {flowPickMode && (
             <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 13 }}>{t("medallion.flowCopy.pickHint")}</span>
-              <Button variant="ghost" className="inline" onClick={() => setFlowPickMode(false)}>{t("common.cancel")}</Button>
+              <span style={{ fontSize: 13 }}>
+                {flowSelection.size === 0 ? t("medallion.flowCopy.pickHint") : t("medallion.flowCopy.pickCount", { count: flowSelection.size })}
+              </span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <Button variant="ghost" className="inline" onClick={exitFlowPickMode}>{t("common.cancel")}</Button>
+                <Button className="inline" disabled={flowSelection.size === 0} onClick={validateFlowSelection}>{t("medallion.flowCopy.pickValidate")}</Button>
+              </div>
             </div>
           )}
 
@@ -857,7 +884,7 @@ export default function ProjectDetail({ readOnly = false }) {
               sqlByDataset={sqlByDataset}
               onRunNode={readOnly ? undefined : handleRunNode} runStatuses={nodeRunStatus}
               selectionMode={selectionMode} runSelection={runSelection} onToggleSelect={toggleSelectForRun}
-              flowPickMode={flowPickMode} onPickFlow={(datasetId) => { setFlowPickMode(false); setFlowSeedDatasetId(datasetId); }}
+              flowPickMode={flowPickMode} flowSelection={flowSelection} onToggleFlowSelect={toggleFlowSelect}
             />
           ) : (
             <ThreeColumnView
@@ -953,12 +980,12 @@ export default function ProjectDetail({ readOnly = false }) {
         />
       )}
 
-      {!readOnly && flowSeedDatasetId != null && (
+      {!readOnly && flowDatasetIds != null && (
         <FlowCopyConfirmModal
-          project={project} datasetId={flowSeedDatasetId} sources={sources}
-          onClose={() => setFlowSeedDatasetId(null)}
-          onCopied={(targetProject) => { setFlowSeedDatasetId(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${targetProject.id}`); }}
-          onCreated={(createdProject) => { setFlowSeedDatasetId(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${createdProject.id}`); }}
+          project={project} datasetIds={flowDatasetIds} sources={sources}
+          onClose={() => setFlowDatasetIds(null)}
+          onCopied={(targetProject) => { setFlowDatasetIds(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${targetProject.id}`); }}
+          onCreated={(createdProject) => { setFlowDatasetIds(null); showToast(t("medallion.flowCopy.copySuccess")); navigate(`/medallion/${createdProject.id}`); }}
         />
       )}
 
