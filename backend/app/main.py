@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.routes import ai, airflow, airflow_instances, auth, dashboard, dbt_macros, dq_flag_registry, file_watch, imports, medallion, medallion_admin, medallion_agent, medallion_folders, medallion_workspace, ml_templates, quality, servers, sources, stacks, superset_instances, users
+from app.api.routes import ai, airflow, airflow_instances, auth, dashboard, dbt_macros, dq_flag_registry, file_watch, imports, medallion, medallion_admin, medallion_agent, medallion_connections, medallion_flows, medallion_folders, medallion_layers, medallion_workspace, ml_templates, quality, servers, sources, stacks, superset_instances, users
 from app.core.config import get_settings
 from app.services import file_watch as file_watch_service
 from app.services import workspace_remote
@@ -99,6 +99,9 @@ app.include_router(medallion_workspace.router)
 app.include_router(medallion_admin.router)
 app.include_router(medallion_agent.router)
 app.include_router(medallion_folders.router)
+app.include_router(medallion_flows.router)
+app.include_router(medallion_layers.router)
+app.include_router(medallion_connections.router)
 app.include_router(quality.router)
 app.include_router(ml_templates.router)
 app.include_router(dbt_macros.router)

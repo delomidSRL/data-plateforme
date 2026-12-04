@@ -1,0 +1,121 @@
+"""Module 21 étape 2 — CRUD des couches projet (project_layers) : libellé libre + rôle
+technique imposé (§1 point 3). Réordonnancement et changement de cible (bloqué si des
+datasets existent déjà sur cette couche, sauf confirmation explicite, §5 étape 2)."""
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.deps_medallion import get_owned_project
+from app.db.session import get_db
+from app.models.flow import Flow, ProjectConnection, ProjectLayer
+from app.models.medallion import MedallionDataset, MedallionProject
+from app.schemas.flow import LayerReorderRequest, ProjectLayerCreate, ProjectLayerOut, ProjectLayerRetarget, ProjectLayerUpdate
+
+router = APIRouter(prefix="/api/medallion/projects", tags=["medallion-layers"])
+
+
+def _get_project_layer(pid: int, layer_id: int, db: Session) -> ProjectLayer:
+    layer = db.get(ProjectLayer, layer_id)
+    if layer is None or layer.project_id != pid:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Couche introuvable.")
+    return layer
+
+
+@router.get("/{pid}/layers", response_model=list[ProjectLayerOut])
+def list_layers(pid: int, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    return db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
+
+
+@router.post("/{pid}/layers", response_model=ProjectLayerOut, status_code=status.HTTP_201_CREATED)
+def create_layer(pid: int, payload: ProjectLayerCreate, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    connection = db.get(ProjectConnection, payload.target_connection_id)
+    if connection is None or connection.project_id != project.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connexion introuvable.")
+    _check_connection_kind_matches_target(connection, target_prefix=payload.target_prefix)
+
+    position = payload.position
+    if position is None:
+        position = (db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).count())
+    layer = ProjectLayer(
+        project_id=project.id, name=payload.name, role=payload.role, position=position,
+        target_connection_id=connection.id, target_schema=payload.target_schema, target_prefix=payload.target_prefix,
+    )
+    db.add(layer)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce projet a déjà une couche de ce nom.")
+    db.refresh(layer)
+    return layer
+
+
+@router.patch("/{pid}/layers/{layer_id}", response_model=ProjectLayerOut)
+def rename_layer(pid: int, layer_id: int, payload: ProjectLayerUpdate, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    layer = _get_project_layer(pid, layer_id, db)
+    layer.name = payload.name
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce projet a déjà une couche de ce nom.")
+    db.refresh(layer)
+    return layer
+
+
+@router.patch("/{pid}/layers/reorder", response_model=list[ProjectLayerOut])
+def reorder_layers(pid: int, payload: LayerReorderRequest, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    layers_by_id = {l.id: l for l in db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).all()}
+    for entry in payload.layers:
+        layer = layers_by_id.get(entry.id)
+        if layer is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Couche {entry.id} introuvable.")
+        layer.position = entry.position
+    db.commit()
+    return db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
+
+
+@router.patch("/{pid}/layers/{layer_id}/target", response_model=ProjectLayerOut)
+def retarget_layer(pid: int, layer_id: int, payload: ProjectLayerRetarget, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    layer = _get_project_layer(pid, layer_id, db)
+    connection = db.get(ProjectConnection, payload.target_connection_id)
+    if connection is None or connection.project_id != project.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connexion introuvable.")
+    if payload.target_prefix and layer.role.value != "bronze":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_scope", "message": "Une cible S3 (target_prefix) n'est autorisée que pour une couche de rôle bronze."})
+    _check_connection_kind_matches_target(connection, target_prefix=payload.target_prefix)
+
+    has_physical_tables = db.query(MedallionDataset).filter(MedallionDataset.layer_id == layer.id).first() is not None
+    if has_physical_tables and not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Cette couche a déjà des datasets déployés — changer sa cible peut orpheliner leurs tables physiques. Renvoyez la requête avec confirm=true pour forcer.", "has_physical_tables": True},
+        )
+
+    layer.target_connection_id = connection.id
+    layer.target_schema = payload.target_schema
+    layer.target_prefix = payload.target_prefix
+    db.commit()
+    db.refresh(layer)
+    return layer
+
+
+@router.delete("/{pid}/layers/{layer_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_layer(pid: int, layer_id: int, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    layer = _get_project_layer(pid, layer_id, db)
+    if db.query(MedallionDataset).filter(MedallionDataset.layer_id == layer.id).first() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette couche a des datasets ; déplacez-les d'abord vers une autre couche de même rôle.")
+    if db.query(Flow).filter(Flow.layer_id == layer.id).first() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette couche a des flux (canvas enfant / Master Flow) ; supprimez-les d'abord.")
+    db.delete(layer)
+    db.commit()
+    return None
+
+
+def _check_connection_kind_matches_target(connection: ProjectConnection, *, target_prefix: str | None) -> None:
+    expected_kind = "object_store" if target_prefix else "warehouse"
+    if connection.kind.value != expected_kind:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "connection_kind_mismatch", "message": f"Une cible {'S3' if target_prefix else 'Postgres'} nécessite une connexion de type « {expected_kind} » (reçu « {connection.kind.value} »)."},
+        )

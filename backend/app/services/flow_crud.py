@@ -7,7 +7,8 @@ dépôt n'importe `app.*`, pour rester robuste aux évolutions futures de ce ser
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowScope
+from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
+from app.models.medallion import MedallionDataset
 from app.services import flow_graph
 
 
@@ -66,10 +67,9 @@ def add_edge(db: Session, flow: Flow, from_node_id: int, to_node_id: int) -> Flo
 
 
 def delete_flow(db: Session, flow: Flow) -> None:
-    """'Supprimer un flux référencé ailleurs est bloqué (409 avec la liste des parents).
-    Retirer du flux supprime le nœud, jamais la définition' (§3) — ce module ne fournit que la
-    moitié 'définition' ; 'retirer du flux' (supprimer un FlowNode) n'a pas ce garde-fou et
-    n'est pas montré ici, nativement sûr (db.delete(node))."""
+    """'Supprimer un flux référencé ailleurs est bloqué (409 avec la liste des parents)' (§3) —
+    la moitié 'retirer du flux supprime le nœud, jamais la définition' est `detach_node`,
+    ci-dessous."""
     all_flow_nodes = db.query(FlowNode).filter(FlowNode.kind == FlowNodeKind.FLOW).all()
     parents = flow_graph.referencing_parents(all_flow_nodes, flow.id)
     if parents:
@@ -79,3 +79,98 @@ def delete_flow(db: Session, flow: Flow) -> None:
         )
     db.delete(flow)
     db.flush()
+
+
+def delete_node(db: Session, node: FlowNode) -> None:
+    """Supprime un nœud. Un nœud DATASET propriétaire (is_ghost=False) libère son dataset
+    (layer_id/flow_id remis à None) au lieu de le laisser pointer vers un flow_id supprimé —
+    le dataset lui-même n'est jamais touché, seule son appartenance à CE canvas l'est."""
+    if node.kind == FlowNodeKind.DATASET and not node.is_ghost and node.dataset_id is not None:
+        dataset = db.get(MedallionDataset, node.dataset_id)
+        if dataset is not None:
+            dataset.flow_id = None
+            dataset.layer_id = None
+    db.delete(node)
+    db.flush()
+
+
+def detach_node(db: Session, node: FlowNode) -> None:
+    """« Retirer du flux » (§3) — ne s'applique qu'à un nœud FLOW (une référence) : supprime la
+    référence, jamais la définition du flux référencé. Un nœud DATASET/PROJECT n'a pas de
+    définition partagée à préserver de la sorte — `delete_node` (ou le DELETE dataset existant)
+    est l'opération correspondante pour eux."""
+    if node.kind != FlowNodeKind.FLOW:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "detach_not_applicable", "message": "« Retirer du flux » ne s'applique qu'à un nœud FLOW (référence à un autre flux)."},
+        )
+    db.delete(node)
+    db.flush()
+
+
+def move_dataset_to_canvas(db: Session, dataset: MedallionDataset, target_flow: Flow, *, x: float = 0.0, y: float = 0.0) -> FlowNode:
+    """Déplace un dataset d'un canvas enfant à un autre (§5 étape 2) — même rôle de couche
+    obligatoire : le `MedallionLayer` du dataset ne change jamais, seule son appartenance à un
+    canvas (et à la ProjectLayer de même rôle qui le possède) change."""
+    if target_flow.scope != FlowScope.child:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_scope", "message": "La cible doit être un canvas enfant (scope=child)."})
+    target_layer = db.get(ProjectLayer, target_flow.layer_id) if target_flow.layer_id else None
+    if target_layer is None or target_layer.role != dataset.layer:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "layer_role_mismatch", "message": "Le canvas cible doit appartenir à une couche du même rôle que le dataset."},
+        )
+
+    existing_node = (
+        db.query(FlowNode)
+        .filter(FlowNode.dataset_id == dataset.id, FlowNode.kind == FlowNodeKind.DATASET, FlowNode.is_ghost.is_(False))
+        .first()
+    )
+    if existing_node is not None:
+        db.delete(existing_node)
+        db.flush()
+
+    dataset.layer_id = target_layer.id
+    dataset.flow_id = target_flow.id
+    node = FlowNode(flow_id=target_flow.id, kind=FlowNodeKind.DATASET, dataset_id=dataset.id, is_ghost=False, x=x, y=y)
+    db.add(node)
+    db.flush()
+    return node
+
+
+def validate_flow(db: Session, flow: Flow) -> list[flow_graph.FlowGraphError]:
+    """Revalidation à la demande (`POST /flows/{id}/validate`) — rejoue les mêmes règles que
+    l'écriture (§3 : « appliquées à l'enregistrement et au déploiement »), sur l'état
+    actuellement stocké plutôt que sur une insertion proposée. Retourne la liste des erreurs
+    (vide = flux valide), ne lève jamais : c'est à l'appelant (route) de décider du code HTTP."""
+    errors: list[flow_graph.FlowGraphError] = []
+    nodes = db.query(FlowNode).filter(FlowNode.flow_id == flow.id).all()
+
+    for node in nodes:
+        ref_flow = db.get(Flow, node.ref_flow_id) if node.ref_flow_id else None
+        try:
+            flow_graph.validate_node_scope(flow, node.kind, ref_flow=ref_flow)
+        except flow_graph.FlowGraphError as exc:
+            if exc.node_id is None:
+                exc.node_id = node.id
+            errors.append(exc)
+
+    edges = db.query(FlowEdge).filter(FlowEdge.flow_id == flow.id).all()
+    cycle = flow_graph.find_edge_cycle([n.id for n in nodes], [(e.from_node_id, e.to_node_id) for e in edges])
+    if cycle is not None:
+        errors.append(flow_graph.FlowGraphError("cycle", "Ce flux contient un cycle dans ses arêtes.", node_id=cycle[0]))
+
+    # Fermeture FLOW -> FLOW : même find_edge_cycle, appliqué cette fois au graphe flux->flux
+    # de tout le projet (ou domaine) plutôt qu'au graphe nœud->nœud d'un seul flux.
+    if flow.project_id is not None:
+        sibling_flows = db.query(Flow).filter(Flow.project_id == flow.project_id).all()
+    else:
+        sibling_flows = db.query(Flow).filter(Flow.domain_id == flow.domain_id).all()
+    sibling_ids = [f.id for f in sibling_flows]
+    ref_nodes = db.query(FlowNode).filter(FlowNode.kind == FlowNodeKind.FLOW, FlowNode.flow_id.in_(sibling_ids)).all()
+    ref_pairs = [(n.flow_id, n.ref_flow_id) for n in ref_nodes if n.ref_flow_id is not None]
+    ref_cycle = flow_graph.find_edge_cycle(sibling_ids, ref_pairs)
+    if ref_cycle is not None and flow.id in ref_cycle:
+        errors.append(flow_graph.FlowGraphError("reference_cycle", "Ce flux fait partie d'un cycle de références FLOW -> FLOW.", node_id=None))
+
+    return errors
