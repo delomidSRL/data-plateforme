@@ -120,7 +120,7 @@ def _render_airflow_dag_file(db: Session, project: MedallionProject) -> Workspac
     if object_store is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Aucun object store configuré pour ce projet — le DAG ne peut pas être généré.")
     try:
-        dag_py = dag_render.render_dag(project, datasets, object_store)
+        dag_py = dag_render.render_dag_for_project(db, project, datasets, object_store)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Génération du DAG impossible : {exc}")
     return WorkspaceFileContentOut(

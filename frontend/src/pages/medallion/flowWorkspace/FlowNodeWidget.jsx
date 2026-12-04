@@ -32,6 +32,17 @@ export default function FlowNodeWidget({ data, selected }) {
           <div style={{ fontWeight: 600, fontSize: 13.5, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{data.label}</div>
         </div>
         {data.miniNodes && <MiniGraphPreview nodes={data.miniNodes} edges={data.miniEdges} />}
+        {/* Module 21 étape 5 — éditeur de liaisons de paramètres (${parent.X}/littéral) du nœud
+            FLOW ; stopPropagation pour ne jamais déclencher le drill-down (double-clic) du nœud. */}
+        {data.onEditBindings && (
+          <button
+            type="button" className="btn-icon" style={{ flexShrink: 0 }}
+            onClick={(e) => { e.stopPropagation(); data.onEditBindings(); }}
+            title={data.bindingsLabel}
+          >
+            ⚙
+          </button>
+        )}
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6, fontSize: 11.5, color: "var(--text-muted)" }}>
         <span>{data.taskCount != null ? data.taskCountLabel : "…"}</span>

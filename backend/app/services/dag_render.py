@@ -1,10 +1,13 @@
 import re
+from collections import deque
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
+from sqlalchemy.orm import Session
 
 from app.models.data_source import DataSource
-from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, TransformType
+from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
+from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, OrchestrationMode, TransformType
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 _env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), keep_trailing_newline=True)
@@ -150,3 +153,205 @@ def _default_bucket(object_store: DataSource) -> str:
     # user pre-created for that reason is also the one the pipeline archives bronze into,
     # instead of the platform silently assuming it can create its own "dataplateforme-bronze".
     return (object_store.options or {}).get("bucket") or "dataplateforme-bronze"
+
+
+def render_dag_for_project(db: Session, project: MedallionProject, datasets: list[MedallionDataset], object_store: DataSource, dbt_bin: str = DBT_BIN) -> str:
+    """Module 21 étape 4 — point d'entrée unique des 3 call sites qui rendaient `render_dag()`
+    directement (medallion.py::preview_project, medallion_workspace.py::_render_airflow_dag_file,
+    medallion_deploy.py::build_project). Dispatch volontairement HORS de `render_dag()` elle-même
+    (jamais à l'intérieur) : `test_dag_byte_identical.py` construit son `project` de test sans
+    le champ `orchestration_mode` — y toucher dans `render_dag()` casserait ce test par
+    AttributeError, indépendamment de toute logique. `render_dag()` reste donc intouchée, à
+    l'octet, pour tout projet `legacy` (l'écrasante majorité)."""
+    if project.orchestration_mode == OrchestrationMode.flows:
+        return render_dag_flows(db, project, datasets, object_store, dbt_bin)
+    return render_dag(project, datasets, object_store, dbt_bin)
+
+
+def _topological_order(node_ids: list[int], edges: list[tuple[int, int]]) -> list[int]:
+    """Tri topologique (Kahn), stable (ties départagés par id croissant — déterministe pour des
+    nœuds parallèles non reliés par une arête). `flow_graph.find_edge_cycle` empêche déjà tout
+    cycle à l'écriture (add_edge/add_node) — un cycle ici serait un bug ailleurs, jamais un état
+    qu'un utilisateur peut atteindre ; les nœuds restants sont alors simplement ajoutés triés par
+    id plutôt que de planter le rendu du DAG."""
+    indegree = {n: 0 for n in node_ids}
+    adjacency: dict[int, list[int]] = {n: [] for n in node_ids}
+    for frm, to in edges:
+        if frm in adjacency and to in indegree:
+            adjacency[frm].append(to)
+            indegree[to] += 1
+    queue = deque(sorted(n for n in node_ids if indegree[n] == 0))
+    order: list[int] = []
+    while queue:
+        current = queue.popleft()
+        order.append(current)
+        for nxt in sorted(adjacency[current]):
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                queue.append(nxt)
+    if len(order) != len(node_ids):
+        order.extend(sorted(set(node_ids) - set(order)))
+    return order
+
+
+def _ordered_ref_flow_ids(db: Session, master_flow_id: int) -> list[int]:
+    """Pour un Master Flow (projet ou couche) : l'ordre de dépendance de ses nœuds FLOW
+    (ref_flow_id), résolu depuis les VRAIES arêtes du flux plutôt qu'une hypothèse Bronze/
+    Silver/Gold figée — aujourd'hui toujours cet ordre car c'est ce que le backfill de l'Étape 1
+    a câblé en arêtes réelles, mais ce code lit les arêtes, ne les présuppose pas (§6 du plan)."""
+    nodes = db.query(FlowNode).filter(FlowNode.flow_id == master_flow_id, FlowNode.kind == FlowNodeKind.FLOW).all()
+    if not nodes:
+        return []
+    edges = db.query(FlowEdge).filter(FlowEdge.flow_id == master_flow_id).all()
+    node_ids = [n.id for n in nodes]
+    pairs = [(e.from_node_id, e.to_node_id) for e in edges]
+    order = _topological_order(node_ids, pairs)
+    by_id = {n.id: n for n in nodes}
+    return [by_id[nid].ref_flow_id for nid in order if by_id[nid].ref_flow_id is not None]
+
+
+def render_dag_flows(db: Session, project: MedallionProject, datasets: list[MedallionDataset], object_store: DataSource, dbt_bin: str = DBT_BIN) -> str:
+    """Module 21 étape 4 — équivalent de `render_dag()` pour `orchestration_mode='flows'` :
+    un `TaskGroup` par ProjectLayer, imbriquant un `TaskGroup` par canvas enfant, avec un seul
+    `run_dbt` par canvas (`--select` explicite) plutôt qu'un par couche entière. Réutilise tous
+    les helpers de ce module tels quels — aucun dupliqué."""
+    by_id = {d.id: d for d in datasets}
+    datasets_by_flow_id: dict[int, list[MedallionDataset]] = {}
+    for d in datasets:
+        if d.flow_id is not None:
+            datasets_by_flow_id.setdefault(d.flow_id, []).append(d)
+
+    project_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
+    layers_by_id = {layer.id: layer for layer in project_layers}
+
+    project_master = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.project_master).first()
+    ordered_layer_master_ids = _ordered_ref_flow_ids(db, project_master.id) if project_master else []
+    # Un Master Flow projet peut ne pas (encore) référencer toutes les couches du projet (une
+    # couche ajoutée depuis l'Étape 2 sans jamais avoir été glissée dans le Master Flow projet,
+    # par ex.) — ajoutées à la fin, dans l'ordre `position`, pour qu'aucune couche ne disparaisse
+    # jamais silencieusement du DAG compilé.
+    layer_masters = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.layer_master).all()
+    layer_master_by_id = {f.id: f for f in layer_masters}
+    seen_layer_ids = {layer_master_by_id[fid].layer_id for fid in ordered_layer_master_ids if fid in layer_master_by_id}
+    for layer in project_layers:
+        layer_master = next((f for f in layer_masters if f.layer_id == layer.id), None)
+        if layer_master is not None and layer.id not in seen_layer_ids:
+            ordered_layer_master_ids.append(layer_master.id)
+
+    layers_ctx = []
+    for layer_master_id in ordered_layer_master_ids:
+        layer_master = layer_master_by_id.get(layer_master_id)
+        layer = layers_by_id.get(layer_master.layer_id) if layer_master else None
+        if layer is None:
+            continue
+        role = layer.role
+
+        ordered_canvas_ids = _ordered_ref_flow_ids(db, layer_master.id)
+        canvases_ctx = []
+        for canvas_id in ordered_canvas_ids:
+            canvas_datasets = [d for d in datasets_by_flow_id.get(canvas_id, []) if d.layer == role]
+            canvas = db.get(Flow, canvas_id)
+            canvas_safe = f"{_safe_identifier(role.value)}_{_safe_identifier(canvas.name if canvas else str(canvas_id))}_{canvas_id}"
+
+            if role == MedallionLayer.bronze:
+                bronze_ctx = _bronze_ctx(canvas_datasets)
+                if not bronze_ctx:
+                    # Un canvas bronze sans aucun dataset bronze produirait un TaskGroup vide —
+                    # Airflow n'a rien à y accrocher pour les dépendances `>>` entre TaskGroups ;
+                    # l'omettre est sans perte, puisqu'il n'y a par construction aucune tâche à
+                    # perdre (voir le fallback des datasets orphelins plus bas, qui garantit que
+                    # cette liste n'est vide QUE si ce canvas n'a vraiment aucun dataset bronze).
+                    continue
+                canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": bronze_ctx, "dbt_models": [], "ml_nodes": []})
+            else:
+                dbt_models = sorted({d.dbt_model_name for d in canvas_datasets if d.transform_type == TransformType.dbt and d.dbt_model_name})
+                ml_ctx = _ml_ctx([d for d in canvas_datasets if d.transform_type == TransformType.python], by_id)
+                canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": [], "dbt_models": dbt_models, "ml_nodes": ml_ctx})
+
+        # Datasets orphelins (flow_id absent/invalide — tout dataset créé hors du flux
+        # flow_crud.* depuis l'Étape 1, cf. dbt_project.py::_resolve_schema même logique) :
+        # rattachés au premier canvas déjà résolu de cette couche plutôt que silencieusement
+        # absents du DAG compilé.
+        all_canvas_dataset_ids = {d.id for cid in ordered_canvas_ids for d in datasets_by_flow_id.get(cid, []) if d.layer == role}
+        orphans = [d for d in datasets if d.layer == role and d.id not in all_canvas_dataset_ids]
+        if orphans and canvases_ctx:
+            target = canvases_ctx[0]
+            if role == MedallionLayer.bronze:
+                target["bronze_datasets"] += _bronze_ctx(orphans)
+            else:
+                target["dbt_models"] = sorted(set(target["dbt_models"]) | {d.dbt_model_name for d in orphans if d.transform_type == TransformType.dbt and d.dbt_model_name})
+                target["ml_nodes"] += _ml_ctx([d for d in orphans if d.transform_type == TransformType.python], by_id)
+        elif orphans and role != MedallionLayer.bronze:
+            # Couche sans aucun canvas résolu encore (couche ajoutée à l'Étape 2 jamais câblée
+            # dans un Master Flow) mais qui a déjà des datasets orphelins dessus — un seul canvas
+            # de secours plutôt que de perdre ces datasets.
+            canvases_ctx.append({
+                "safe_name": f"{_safe_identifier(role.value)}_default",
+                "bronze_datasets": [], "ml_nodes": _ml_ctx([d for d in orphans if d.transform_type == TransformType.python], by_id),
+                "dbt_models": sorted({d.dbt_model_name for d in orphans if d.transform_type == TransformType.dbt and d.dbt_model_name}),
+            })
+        elif orphans:
+            canvases_ctx.append({"safe_name": f"{_safe_identifier(role.value)}_default", "bronze_datasets": _bronze_ctx(orphans), "dbt_models": [], "ml_nodes": []})
+
+        if not canvases_ctx:
+            continue
+        layers_ctx.append({"role": role.value, "safe_name": f"layer_{_safe_identifier(role.value)}_{layer.id}", "canvases": canvases_ctx})
+
+    bronze_layer = next((l for l in project_layers if l.role == MedallionLayer.bronze), None)
+    first_dbt_layer = next((l for l in layers_ctx if l["role"] != MedallionLayer.bronze.value), None)
+    has_ml_nodes = any(c["ml_nodes"] for l in layers_ctx for c in l["canvases"])
+
+    ctx = {
+        "project": project,
+        "dag_id": dag_id_for_project(project),
+        "dbt_project_dir": dbt_project_container_dir(project),
+        "dbt_bin": dbt_bin,
+        "warehouse_conn_id": conn_id_for_project_role(project.id, "warehouse"),
+        "object_store_conn_id": conn_id_for_project_role(project.id, "object_store"),
+        "bronze_bucket": object_store.name and _default_bucket(object_store),
+        # Module 21 étape 4 §9 — préfixe S3 réel de la couche bronze (ProjectLayer.target_prefix,
+        # `None` par défaut → ingest_bronze.py.j2 retombe sur le littéral "bronze" d'aujourd'hui).
+        "bronze_prefix": bronze_layer.target_prefix if bronze_layer else None,
+        "layers": layers_ctx,
+        "first_dbt_layer_safe_name": first_dbt_layer["safe_name"] if first_dbt_layer else None,
+        "has_ml_nodes": has_ml_nodes,
+        "created_year": project.created_at.year,
+        "created_month": project.created_at.month,
+        "created_day": project.created_at.day,
+    }
+
+    template = _env.get_template("medallion/dag_flows.py.j2")
+    rendered = template.render(**ctx)
+
+    compile(rendered, filename=f"{ctx['dag_id']}.py", mode="exec")
+    return rendered
+
+
+def _bronze_ctx(bronze_datasets: list[MedallionDataset]) -> list[dict]:
+    return [
+        {
+            "safe_name": _safe_identifier(b.name),
+            "name": b.name,
+            "source_conn_id": conn_id_for_source(b.source_id),
+            "source_object": b.source_object,
+            "load_mode": b.load_mode.value if b.load_mode else "full",
+            "incremental_key": b.incremental_key,
+        }
+        for b in bronze_datasets
+    ]
+
+
+def _ml_ctx(ml_datasets: list[MedallionDataset], by_id: dict[int, MedallionDataset]) -> list[dict]:
+    return [
+        {
+            "safe_name": _safe_identifier(m.name),
+            "output_table": _dataset_table_name(m),
+            "input_schemas": {
+                _dataset_table_name(by_id[uid]): by_id[uid].layer.value
+                for uid in m.upstream_dataset_ids
+                if uid in by_id
+            },
+            "python_code_repr": repr(m.python_code or ""),
+        }
+        for m in ml_datasets
+    ]

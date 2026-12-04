@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
+from app.models.flow import MedallionDomain
 from app.models.medallion import MedallionFolder, MedallionProject
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.models.server import Environment
@@ -67,3 +68,12 @@ def get_owned_folder(fid: int, db: Session = Depends(get_db), current_user: User
     if folder is None or folder.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dossier introuvable.")
     return folder
+
+
+def get_owned_domain(did: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> MedallionDomain:
+    """Module 21 étape 6 — un domaine est strictement personnel, même garde que
+    get_owned_folder (404, jamais 403 ; pas de lecture admin-supervision)."""
+    domain = db.get(MedallionDomain, did)
+    if domain is None or domain.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Domaine introuvable.")
+    return domain

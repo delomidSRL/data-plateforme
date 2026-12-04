@@ -9,10 +9,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from app.models.airflow_instance import AirflowInstance
-from app.models.medallion import MedallionDataset, MedallionProject, MedallionRun, RunState
+from app.models.medallion import MedallionDataset, MedallionProject, MedallionRun, OrchestrationMode, RunState
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.schemas.medallion import RunTriggerRequest
-from app.services import airflow_api, airflow_instances, payload_structure, run_scope
+from app.services import airflow_api, airflow_instances, flow_params, payload_structure, run_scope
 
 
 class PipelineTriggerError(Exception):
@@ -31,13 +31,26 @@ def _resolve_binding_deploy_target(db: Session, project: MedallionProject, bindi
         raise PipelineTriggerError(str(exc), status_code=400) from exc
 
 
-async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEnvironmentBinding, payload: RunTriggerRequest) -> list[MedallionRun]:
+async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEnvironmentBinding, payload: RunTriggerRequest, trigger: str = "manual") -> list[MedallionRun]:
     """Module 20 — generalized "Exécuter maintenant", shared by the home-alias route, the
     explicit-environment one, and (new) the file watcher's automatic relaunch. Everything
     infra-shaped is read from `binding`, never `project` directly — the only way this correctly
-    runs a NON-home binding too."""
+    runs a NON-home binding too.
+
+    Module 21 étape 5 — `trigger` distingue "manual" (routes HTTP) de "watch" (file_watch.py) ;
+    résolu une seule fois pour tout le backfill (même valeur pour chaque date), et seulement pour
+    un projet déjà en orchestration_mode='flows' (voir _trigger_scoped_run dans routes/medallion.py
+    pour la même garde) — None pour tout projet legacy, conf ne reçoit jamais "params"."""
     if not binding.dag_id:
         raise PipelineTriggerError("Déployez cet environnement avant de l'exécuter.", status_code=400)
+
+    resolved_params = None
+    if project.orchestration_mode == OrchestrationMode.flows:
+        try:
+            resolved_params = flow_params.resolve_project_params(db, project.id, payload.params)
+        except flow_params.FlowParamError as exc:
+            raise PipelineTriggerError(exc.message, status_code=422) from exc
+        resolved_params = flow_params.with_system_params(resolved_params, environment=project.target.value, trigger=trigger)
 
     target = _resolve_binding_deploy_target(db, project, binding)
     airflow_conf = target.airflow
@@ -69,17 +82,23 @@ async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEn
     structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
     full_scope = run_scope.compute_full_scope(datasets, structured_bronze_ids)
 
+    conf = {"params": resolved_params} if resolved_params is not None else None
+
     runs = []
     for d in dates:
         logical_date = datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc) if d else None
         try:
-            result = await airflow_api.trigger_dag_run(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, logical_date)
+            result = await airflow_api.trigger_dag_run(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, logical_date, conf=conf)
         except airflow_api.AirflowAPIError as exc:
             raise PipelineTriggerError(str(exc), status_code=502) from exc
 
+        node_plan = {"target_key": "full", **full_scope}
+        if resolved_params is not None:
+            node_plan["params_effective"] = {**resolved_params, "ROOT_RUN_ID": result.get("dag_run_id")}
+
         run = MedallionRun(
             project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
-            node_plan={"target_key": "full", **full_scope},
+            node_plan=node_plan,
         )
         db.add(run)
         runs.append(run)

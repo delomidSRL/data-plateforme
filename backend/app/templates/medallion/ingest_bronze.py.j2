@@ -216,6 +216,7 @@ def ingest_bronze(
     load_mode: str,
     incremental_key: str | None = None,
     chunksize: int = DEFAULT_CHUNKSIZE,
+    bronze_prefix: str | None = None,
     **context,
 ) -> int:
     # Bouton RUN par nœud — un clic scope le dagRun à un sous-ensemble de bronze (voir
@@ -226,6 +227,16 @@ def ingest_bronze(
     target_node_names = conf.get("target_node_names")
     if target_node_names is not None and bronze_table not in target_node_names:
         raise AirflowSkipException(f"Scoped run: '{bronze_table}' not needed for this target, skipping.")
+
+    # Module 21 étape 5 §4 — paramètres de flux résolus côté API (voir app.services.flow_params),
+    # absents pour tout projet legacy (jamais posés dans conf). Pas de mécanisme de filtre SQL
+    # paramétré aujourd'hui (hors périmètre) : simple visibilité dans les logs, comme demandé.
+    flow_params = conf.get("params")
+    if flow_params:
+        effective_params = dict(flow_params)
+        if dag_run is not None:
+            effective_params["ROOT_RUN_ID"] = dag_run.run_id
+        logger.info("Flow params: %s", effective_params)
 
     warehouse_engine = _sql_engine(warehouse_conn_id)
     minio = _minio_client(object_store_conn_id)
@@ -250,15 +261,15 @@ def ingest_bronze(
     # dialect that doesn't exist and crash with NoSuchModuleError).
     source_conn_type = BaseHook.get_connection(source_conn_id).conn_type
     if source_conn_type == "generic":
-        return _ingest_from_object_store(source_conn_id, source_object, warehouse_engine, bronze_table, minio, bronze_bucket, load_mode)
+        return _ingest_from_object_store(source_conn_id, source_object, warehouse_engine, bronze_table, minio, bronze_bucket, load_mode, bronze_prefix)
 
     return _ingest_from_sql(
         source_conn_id, source_object, warehouse_engine, bronze_table, minio, bronze_bucket,
-        load_mode, incremental_key, chunksize,
+        load_mode, incremental_key, chunksize, bronze_prefix,
     )
 
 
-def _ingest_from_object_store(source_conn_id: str, source_object: str, warehouse_engine, bronze_table: str, minio, bronze_bucket: str, load_mode: str) -> int:
+def _ingest_from_object_store(source_conn_id: str, source_object: str, warehouse_engine, bronze_table: str, minio, bronze_bucket: str, load_mode: str, bronze_prefix: str | None = None) -> int:
     """Bronze source is a bucket of files (CSV/Parquet/(ND)JSON), not a database. Each
     matching object is read in full, archived as Parquet under the platform's own bronze
     bucket (same convention as the SQL path), then loaded into the warehouse."""
@@ -279,6 +290,7 @@ def _ingest_from_object_store(source_conn_id: str, source_object: str, warehouse
         return 0
 
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    prefix_root = bronze_prefix or "bronze"
     total_rows = 0
     replace_on_first_chunk = True
 
@@ -315,7 +327,7 @@ def _ingest_from_object_store(source_conn_id: str, source_object: str, warehouse
         out_buffer = io.BytesIO()
         chunk.to_parquet(out_buffer, index=False)
         out_buffer.seek(0)
-        object_name = f"bronze/{bronze_table}/dt={run_date}/part-{i:05d}.parquet"
+        object_name = f"{prefix_root}/{bronze_table}/dt={run_date}/part-{i:05d}.parquet"
         minio.put_object(bronze_bucket, object_name, out_buffer, length=out_buffer.getbuffer().nbytes)
 
         _write_chunk_with_retry(warehouse_engine, "bronze", bronze_table, chunk, replace=replace_on_first_chunk)
@@ -337,6 +349,7 @@ def _ingest_from_sql(
     load_mode: str,
     incremental_key: str | None,
     chunksize: int,
+    bronze_prefix: str | None = None,
 ) -> int:
     source_engine = _sql_engine(source_conn_id)
 
@@ -350,6 +363,7 @@ def _ingest_from_sql(
 
     query = f"SELECT * FROM {source_object}{where_clause}"
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    prefix_root = bronze_prefix or "bronze"
 
     total_rows = 0
     max_key_seen = None
@@ -384,7 +398,7 @@ def _ingest_from_sql(
             buffer = io.BytesIO()
             chunk.to_parquet(buffer, index=False)
             buffer.seek(0)
-            object_name = f"bronze/{bronze_table}/dt={run_date}/part-{i:05d}.parquet"
+            object_name = f"{prefix_root}/{bronze_table}/dt={run_date}/part-{i:05d}.parquet"
             minio.put_object(bronze_bucket, object_name, buffer, length=buffer.getbuffer().nbytes)
 
             _write_chunk_with_retry(warehouse_engine, "bronze", bronze_table, chunk, replace=replace_on_first_chunk)

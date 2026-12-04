@@ -44,7 +44,7 @@ Numérotation réelle des fichiers de spec (⚠ le fichier `module-19-editeur-co
 | 17 Promotion dev → prod (bindings) | ✅ | ✅ + **sélecteur d'environnement dev/prod sur la fiche projet** (23/10) | `promotion.py`, `project_environment_binding`, `binding_source_mapping`, `medallion_dataset_binding_stats`, routes `/bindings/{env}/(build|run|run-selection)` |
 | 18 Raffinage silver déclaratif par champ (03/04/05 + registre DQ) | ✅ | ✅ | `payload_structure.py` (03_standardized, 04_annotated, 05_validated/quarantine), `dq_flag_registry.py` (registre admin plateforme-wide), `StructurationPanel/Popup.jsx`, `builtinMacros.js` |
 | 19 Éditeur de code projet (code-first, 5 étapes) | ✅ | ✅ étapes 1→5 (30/09–01/10) | `medallion_workspace.py`, `workspace.py`, `workspace_sync.py`, `workspace_merge.py`, `dbt_runner.py`, `jinja_guard.py`, `impact.py`, tables `project_files`, `project_file_conflicts`, `project_file_audit`, `CodeTab.jsx`, `ConflictsPanel.jsx` |
-| 21 Flux modulaires, canvas imbriqués et orchestration inter-projets | ✅ (`module-21-flux-modulaires-orchestration.md`) | ⏳ étapes 0+1 faites (04/12) ; étapes 2→10 à venir | `models/flow.py`, migration `a7c4e9b21d35`, `services/flow_graph.py`, `services/flow_crud.py`, `tests/test_flow_graph.py`, `tests/test_dag_byte_identical.py` |
+| 21 Flux modulaires, canvas imbriqués et orchestration inter-projets | ✅ (`module-21-flux-modulaires-orchestration.md`) | ⏳ étapes 0→6 faites (04/12) ; étapes 7→10 à venir | `models/flow.py`, migration `a7c4e9b21d35`, `services/flow_graph.py`, `services/flow_crud.py`, `services/flow_params.py` (résolution/validation des paramètres de flux), `services/domain_orchestrator.py` (avancement des runs de domaine), `services/run_scope.py` (`compute_flow_scope`), `services/dag_render.py` (`render_dag_for_project`/`render_dag_flows`), `templates/medallion/dag_flows.py.j2`, `api/routes/medallion_domains.py`, `pages/medallion/flowWorkspace/FlowWorkspace.jsx`, `pages/medallion/flowWorkspace/FlowParamsModal.jsx`, `pages/medallion/flowWorkspace/FlowNodeBindingsModal.jsx`, `pages/medallion/DomainsList.jsx`, `pages/medallion/DomainDetail.jsx`, `tests/test_flow_graph.py`, `tests/test_dag_byte_identical.py`, `tests/test_medallion_flows_api.py`, `tests/test_flows_compilation.py`, `tests/test_flow_params.py`, `tests/test_domain_orchestrator.py`, `tests/test_medallion_domains_api.py` |
 
 > Numérotation : le code utilise déjà « Module 20 » dans ses docstrings pour le sélecteur
 > d'environnement dev/prod de la ligne 17 ci-dessus (les specs le rangent dans M17) — 20 est donc
@@ -81,6 +81,56 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
 - `dq_flag_registry` = registre **admin plateforme-wide** (réintégré le 22/09 après un passage par projet).
 - 04_annotated / 05_validated / 05_quarantine sont traités comme des **datasets silver personnalisés** ; le 03_standardized no-code a été supprimé au profit du custom (« + »).
 - Migrations : toujours limiter une révision à son propre périmètre (l'autogenerate détecte un drift ancien non lié qu'il ne faut pas appliquer — cf. `ae104399803a`).
+- Module 21 étape 4 (04/12) — le dispatch `orchestration_mode` (`legacy`/`flows`) se fait TOUJOURS
+  hors de `render_dag()` (nouveau `render_dag_for_project()`, aux 3 call sites) : `render_dag()`
+  elle-même reste intouchée, à l'octet, car `test_dag_byte_identical.py` construit son `project`
+  de test sans ce champ. `orchestration_mode` bascule automatiquement et de façon permanente
+  `legacy` → `flows` au premier changement structurel (`flow_crud.flag_structural_change`,
+  posé aussi `has_pending_changes=True`) ; pas de bascule arrière. Le schéma dbt par couche
+  (`project_layers.target_schema`) est injecté par MODÈLE (`config(schema=...)`, la macro
+  `generate_schema_name` déjà déployée le respecte tel quel) plutôt qu'en remplaçant le
+  `+schema` de dossier de `dbt_project.yml` — un dataset sans `layer_id` (créé hors de
+  `flow_crud.*`) retombe sur la première `ProjectLayer` de son rôle.
+- Module 21 étape 5 (04/12) — `services/flow_params.py::resolve_project_params` résout UN SEUL
+  dict à plat pour tout le projet (part du Master Flow projet, descend récursivement couche puis
+  canvas via `FlowNode.param_bindings`, `${parent.X}`/littéral/défaut) — pas une résolution par
+  canvas, puisque `dag_run.conf` est un blob JSON unique partagé par toutes les tâches Airflow
+  d'un même run. N'a d'effet (clé `conf["params"]`, donc `--vars` dbt) que pour un projet déjà
+  `orchestration_mode='flows'` — gardé par chaque route appelante (`_resolve_flow_params_for_trigger`),
+  jamais par `_trigger_scoped_run`/`pipeline_trigger.trigger_run` eux-mêmes, pour qu'un projet
+  `legacy` ne voie jamais cette clé. `params_effective` est stocké dans `MedallionRun.node_plan`
+  (pas de migration) et exposé via une `@property` Python (`RunOut.params_effective`).
+  `validate_param_bindings` (même fichier) bloque le déploiement (422) si une liaison référence
+  un paramètre ancêtre inconnu ou si un paramètre requis n'a ni défaut ni liaison.
+- Module 21 étape 6 (04/12) — un nœud PROJECT d'un flux de domaine déclenche un run **complet et
+  non borné** du projet référencé via `pipeline_trigger.trigger_run` (exactement « Exécuter
+  maintenant »), sans aucune dépendance sur sa propre structure Flow/FlowNode — un projet jamais
+  scaffoldé (créé avant la migration de l'étape 1, ou créé depuis sans scaffold automatique,
+  écart déjà noté) reste déclenchable depuis un domaine. `services/domain_orchestrator.py` suit
+  le même patron que `services/file_watch.py::poll_due_watches` : un seul passage par tick
+  (asyncio + verrou consultatif Postgres, clé `domain_orchestrator_lock_key=727003`, 15s), qui
+  relit TOUJOURS `flow_runs`/`flow_node_runs` depuis la base — aucun état en mémoire entre deux
+  ticks, donc un redémarrage du backend pendant un run de domaine ne perd jamais sa progression.
+  Scindé en fonctions pures (`compute_advance`/`aggregate_run_state`, testées sans DB/Airflow) et
+  fonctions IO (`start_domain_run`/`tick`/`_advance_run`) ; la cascade `upstream_failed` est
+  recalculée en boucle au sein d'un même tick jusqu'à stabilisation (un domaine à plusieurs
+  niveaux de profondeur n'attend pas un tick par niveau pour propager un échec). Anti-concurrence
+  à deux niveaux : `max_concurrent_runs` par domaine (un seul run de domaine actif par défaut),
+  et un nœud dont le projet référencé a déjà un `MedallionRun` `queued`/`running` ailleurs (autre
+  déclencheur, ou tick précédent) reste `pending` plutôt que de déclencher un second run
+  concurrent. `FlowNodeRun.resolved_version_id` est figé depuis `binding.active_version_id` au
+  moment du déclenchement (champ d'audit — l'exécution réelle reste toujours celle du binding
+  actuellement déployé, il n'existe pas de mécanisme « build-and-trigger-a-specific-version »).
+  `flow_graph.validate_domain_node_scope` (écrite à l'étape 1, jamais câblée jusqu'ici) est
+  invoquée par `flow_crud.add_node` pour tout nœud `kind=PROJECT` — un flux de domaine ne peut
+  référencer qu'un projet déjà rattaché à CE domaine (`MedallionProject.domain_id`), fermant la
+  classe de cycle « domaine → projet → domaine ». Frontend : `FlowCanvas.jsx` est réutilisé TEL
+  QUEL (affichage seulement) pour le canvas de domaine — les mutations de nœuds/arêtes passent
+  par les contrôles de `DomainDetail.jsx` (listes + petits formulaires), pas par le glisser-
+  déposer interactif, qu'aucun canvas (projet ou domaine) n'implémente encore dans ce dépôt.
+  Démo bout-en-bout (3 projets + Airflow réel) et vue runs en arbre/Gantt restent une vérification
+  manuelle / l'étape 8 — non automatisées ici (voir `tests/test_domain_orchestrator.py`, qui
+  couvre les fonctions pures et `start_domain_run` sans déclencher de vrai run Airflow).
 
 ## 5. Écarts / dettes repérées
 

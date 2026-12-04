@@ -352,6 +352,13 @@ class MedallionRun(Base):
     node_plan: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
+    @property
+    def params_effective(self) -> dict | None:
+        """Module 21 étape 5 §7 — réutilise `node_plan` (JSONB déjà étendu ad hoc par l'étape 4
+        avec sa propre clé "results") plutôt qu'une nouvelle colonne : simple propriété Python,
+        pas une colonne mappée, compatible `RunOut`'s `from_attributes=True`."""
+        return (self.node_plan or {}).get("params_effective")
+
 
 class MedallionVersion(Base):
     """Immutable snapshot of a project's deployed pipeline, captured at the end of a

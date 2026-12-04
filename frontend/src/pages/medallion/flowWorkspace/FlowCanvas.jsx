@@ -15,6 +15,14 @@ import FlowNodeWidget from "./FlowNodeWidget.jsx";
 const NODE_WIDTH = 220;
 const NODE_HEIGHT = 92;
 
+// Module 21 étape 6 — couleur de la pastille d'un nœud PROJECT (flux de domaine), par état du
+// dernier FlowNodeRun (voir DomainDetail.jsx) ; absent/pending -> couleur neutre par défaut de
+// FlowNodeWidget (data.layerColor undefined). Même palette que RunButton.RUN_STATUS_COLOR (pas
+// de token success/info dédié dans ce design system, voir QualityTab.jsx).
+const RUN_STATE_COLOR = {
+  running: "var(--ember)", success: "#2f9e6e", failed: "var(--danger)", upstream_failed: "var(--danger)",
+};
+
 function DatasetNode({ data, selected }) {
   return (
     <div
@@ -70,6 +78,7 @@ function CenterOnNode({ nodeId, nodes, onDone }) {
 function FlowCanvasInner({
   nodes, edges, onNodeDragStop, onDoubleClickFlowNode, canDrop, onDropFlowNode,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, hasCustomLayout, onReorganize, reorganizeLabel, dropHint,
+  onRunFlow, runFlowLabel, onOpenParams, paramsLabel,
 }) {
   const { screenToFlowPosition } = useReactFlow();
   const [dragOver, setDragOver] = useState(false);
@@ -114,11 +123,23 @@ function FlowCanvasInner({
       <Controls showInteractive={false} />
       {!hasSavedViewport && <FitViewOnChange nodeCount={nodes.length} />}
       <CenterOnNode nodeId={centerNodeId} nodes={nodes} onDone={onCenterDone} />
-      {hasCustomLayout && (
-        <Panel position="top-right">
-          <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onReorganize}>
-            {reorganizeLabel}
-          </button>
+      {(hasCustomLayout || onRunFlow || onOpenParams) && (
+        <Panel position="top-right" style={{ display: "flex", gap: 6 }}>
+          {onOpenParams && (
+            <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onOpenParams}>
+              {paramsLabel}
+            </button>
+          )}
+          {onRunFlow && (
+            <button type="button" className="btn-primary" style={{ padding: "5px 10px", fontSize: 11.5 }} onClick={onRunFlow}>
+              {runFlowLabel}
+            </button>
+          )}
+          {hasCustomLayout && (
+            <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onReorganize}>
+              {reorganizeLabel}
+            </button>
+          )}
         </Panel>
       )}
       {canDrop && dragOver && (
@@ -132,7 +153,8 @@ function FlowCanvasInner({
 
 export default function FlowCanvas({
   flow, nodes: rawNodes = [], edges: rawEdges = [], datasets = [], flows = [], layers = [],
-  graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode,
+  domainProjects = {}, nodeRunStates = {},
+  graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode, onRunFlow, onOpenParams, onEditNodeBindings,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
 }) {
   const { t } = useTranslation();
@@ -175,15 +197,29 @@ export default function FlowCanvas({
           taskCountLabel: refGraph ? t("medallion.flowWorkspace.node.taskCount", { count: refGraph.nodes.length }) : "",
           miniNodes: refGraph?.nodes, miniEdges: refGraph?.edges,
           lastRunLabel, ensureLoaded: () => ensureGraphLoaded(n.ref_flow_id),
+          onEditBindings: !readOnly && onEditNodeBindings ? () => onEditNodeBindings(n) : null,
+          bindingsLabel: t("medallion.flowWorkspace.bindingsModal.toolbarButton"),
         },
       };
     }
-    // kind === "PROJECT" — portée domain, pas encore routée (Étape 6) ; affichage minimal.
+    // kind === "PROJECT" — flux de domaine (Étape 6), jamais de drill-down (refFlowId reste
+    // null). `domainProjects`/`nodeRunStates` ne sont fournis que par DomainDetail.jsx ; vides
+    // pour FlowWorkspace.jsx (canvas de projet, où un nœud PROJECT n'apparaît jamais).
+    const project = domainProjects[n.ref_project_id];
+    const runState = nodeRunStates[n.id];
     return {
       id, type: "flowNode",
-      data: { refFlowId: null, kindLabel: t("medallion.flowWorkspace.node.projectKind"), label: `#${n.ref_project_id}`, taskCount: 0, taskCountLabel: "", lastRunLabel, ensureLoaded: () => {} },
+      data: {
+        refFlowId: null, kindLabel: t("medallion.flowWorkspace.node.projectKind"),
+        label: project?.name || `#${n.ref_project_id}`,
+        layerColor: RUN_STATE_COLOR[runState],
+        taskCount: project ? 1 : null,
+        taskCountLabel: project ? `${project.environment} · v${project.active_version_id ?? "—"}` : "",
+        lastRunLabel: runState ? t(`medallion.domains.nodeState.${runState}`) : lastRunLabel,
+        ensureLoaded: () => {},
+      },
     };
-  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, t]);
+  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, t]);
 
   const positionedNodes = useMemo(() => xyNodes.map((n) => ({
     ...n,
@@ -213,6 +249,8 @@ export default function FlowCanvas({
           defaultViewport={defaultViewport} onMoveEnd={onMoveEnd} centerNodeId={centerNodeId != null ? String(centerNodeId) : null}
           onCenterDone={onCenterDone} hasCustomLayout={hasCustomLayout} onReorganize={() => setPositionOverrides({})}
           reorganizeLabel={t("medallion.flowWorkspace.node.reorganize")} dropHint={t("medallion.flowWorkspace.dnd.dropHint")}
+          onRunFlow={readOnly ? undefined : onRunFlow} runFlowLabel={t("medallion.flowWorkspace.node.runFlow")}
+          onOpenParams={readOnly ? undefined : onOpenParams} paramsLabel={t("medallion.flowWorkspace.paramsModal.toolbarButton")}
         />
       </ReactFlowProvider>
     </div>

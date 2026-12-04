@@ -8,6 +8,7 @@ from app.models.medallion import (
     Materialization,
     MedallionLayer,
     MLObjective,
+    OrchestrationMode,
     ProjectStatus,
     ProjectTarget,
     RunState,
@@ -98,6 +99,10 @@ class ProjectOut(BaseModel):
     dag_file_path: str | None = None
     status: ProjectStatus
     has_pending_changes: bool
+    # Module 21 étape 4 §3 — lu par la bannière "Orchestration par flux active" du frontend ;
+    # bascule automatiquement vers `flows` au premier changement structurel (flow_crud.
+    # flag_structural_change), jamais réglable directement par l'utilisateur.
+    orchestration_mode: OrchestrationMode = OrchestrationMode.legacy
     active_version_id: int | None = None
     created_at: datetime
     # Module 15 — presentation-only grouping, never touches build/run/lineage/RBAC.
@@ -459,6 +464,10 @@ class RestoreRequest(BaseModel):
 class RunTriggerRequest(BaseModel):
     backfill_from: date | None = None
     backfill_to: date | None = None
+    # Module 21 étape 5 §8 — surcharges explicites au déclenchement (ex. RUN_DATE), fusionnées
+    # par app.services.flow_params.resolve_project_params ; sans effet pour un projet legacy ou
+    # sans aucun FlowParam déclaré (la très grande majorité aujourd'hui).
+    params: dict[str, str] = Field(default_factory=dict)
 
 
 class RunOut(BaseModel):
@@ -475,6 +484,7 @@ class RunOut(BaseModel):
     tests_summary: dict
     logs_url: str | None = None
     created_at: datetime
+    params_effective: dict | None = None
 
 
 class RunNodeRequest(BaseModel):
@@ -482,6 +492,7 @@ class RunNodeRequest(BaseModel):
     synthétiques (01_unpacked/02_typed), jamais une vraie MedallionDataset ; absent pour un
     clic sur n'importe quel autre nœud, où `did` est déjà le dataset réel à construire."""
     stage: Literal["unpacked", "typed"] | None = None
+    params: dict[str, str] = Field(default_factory=dict)
 
 
 class RunSelectionItem(BaseModel):
@@ -494,6 +505,7 @@ class RunSelectionRequest(BaseModel):
     à l'union des chaînes amont de chaque pipeline choisie, même mécanisme que le bouton RUN
     par nœud (POST .../datasets/{did}/run), juste pour plusieurs cibles à la fois."""
     items: list[RunSelectionItem] = Field(min_length=1)
+    params: dict[str, str] = Field(default_factory=dict)
 
 
 class RunPreflightRequest(BaseModel):

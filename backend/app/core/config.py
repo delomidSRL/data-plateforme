@@ -137,6 +137,14 @@ class Settings(BaseSettings):
     code_sync_tick_seconds: int = 20
     code_sync_lock_key: int = 727002
 
+    # Module 21 étape 6 — orchestrateur inter-projets (services/domain_orchestrator.py). Même
+    # mécanisme de verrou que les deux boucles ci-dessus, clé distincte ; 15s (spec §1 point 6)
+    # plutôt que 20-30s : un domaine attend la fin RÉELLE de chaque projet avant d'avancer, un
+    # tick plus serré réduit la latence perçue entre "le projet le plus lent finit" et "le nœud
+    # suivant démarre".
+    domain_orchestrator_tick_seconds: int = 15
+    domain_orchestrator_lock_key: int = 727003
+
     @field_validator("smtp_host", "smtp_user", "smtp_from", mode="before")
     @classmethod
     def _strip_whitespace(cls, v: str) -> str:

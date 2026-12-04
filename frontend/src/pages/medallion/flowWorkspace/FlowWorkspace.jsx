@@ -13,6 +13,8 @@ import CommandPalette from "./CommandPalette.jsx";
 import NewCanvasModal from "./NewCanvasModal.jsx";
 import RenameFlowModal from "./RenameFlowModal.jsx";
 import DeleteFlowModal from "./DeleteFlowModal.jsx";
+import FlowParamsModal from "./FlowParamsModal.jsx";
+import FlowNodeBindingsModal from "./FlowNodeBindingsModal.jsx";
 
 // Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
 // décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
@@ -233,6 +235,19 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     }
   };
 
+  // Module 21 étape 4 §12 — "Exécuter ce flux" : même convention d'erreur inline que le reste
+  // du workspace (pas de modale pour ça), succès signalé par un toast (comme les autres actions
+  // de run/déclenchement ailleurs dans l'app).
+  const handleRunFlow = async (flowId) => {
+    setActionError(null);
+    try {
+      await medallionApi.runFlow(project.id, flowId);
+      showToast(t("medallion.flowWorkspace.runFlow.started"));
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
   const handleDuplicateFlow = async (flowId) => {
     setContextMenu(null);
     setActionError(null);
@@ -382,6 +397,9 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               graphCache={graphCache} ensureGraphLoaded={ensureGraphLoaded}
               onDoubleClickFlowNode={(refFlowId, { newTab } = {}) => (newTab ? openNewTab(refFlowId) : navigateTo(activeTabIndex, refFlowId))}
               onDropFlowNode={readOnly ? undefined : handleDropFlowNode}
+              onRunFlow={readOnly ? undefined : () => handleRunFlow(activeFlowId)}
+              onOpenParams={readOnly ? undefined : () => setActiveModal({ type: "params", flow: activeGraph.flow })}
+              onEditNodeBindings={readOnly ? undefined : (node) => setActiveModal({ type: "bindings", node, ownFlow: activeGraph.flow, refFlow: flowById.get(node.ref_flow_id) })}
               defaultViewport={viewportByFlowIdRef.current.get(activeFlowId)}
               onMoveEnd={(viewport) => { viewportByFlowIdRef.current.set(activeFlowId, viewport); }}
               centerNodeId={centeredNodeId} onCenterDone={() => setCenteredNodeId(null)}
@@ -458,6 +476,25 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       )}
       {activeModal?.type === "delete" && (
         <DeleteFlowModal projectId={project.id} flow={activeModal.flow} flowById={flowById} onClose={() => setActiveModal(null)} onDeleted={handleFlowDeleted} />
+      )}
+      {activeModal?.type === "params" && (
+        <FlowParamsModal projectId={project.id} flow={activeModal.flow} onClose={() => setActiveModal(null)} />
+      )}
+      {activeModal?.type === "bindings" && activeModal.refFlow && (
+        <FlowNodeBindingsModal
+          projectId={project.id} ownFlow={activeModal.ownFlow} node={activeModal.node} refFlow={activeModal.refFlow}
+          onClose={() => setActiveModal(null)}
+          onSaved={(updatedNode) => {
+            setGraphCache((prev) => {
+              const graph = prev.get(activeModal.ownFlow.id);
+              if (!graph) return prev;
+              const next = new Map(prev);
+              next.set(activeModal.ownFlow.id, { ...graph, nodes: graph.nodes.map((n) => (n.id === updatedNode.id ? updatedNode : n)) });
+              return next;
+            });
+            setActiveModal(null);
+          }}
+        />
       )}
     </div>
   );

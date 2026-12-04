@@ -40,6 +40,7 @@
     "sources": "Databronnen",
     "imports": "Bestandsimports",
     "medallion": "Medallion",
+    "domains": "Domeinen",
     "medallionOverview": "Medallions per gebruiker",
     "servers": "Servers",
     "orchestrators": "Orchestrators",
@@ -64,6 +65,8 @@
     "sources": "Data · Databronnen",
     "imports": "Data · Bestandsimports",
     "medallion": "Data · Medallion",
+    "domains": "Data · Domeinen",
+    "domainDetail": "Data · Domeinen · Detail",
     "medallionOverview": "Data · Medallions per gebruiker",
     "medallionProject": "Data · Medallion · Project",
     "users": "Instellingen · Gebruikersbeheer",
@@ -762,6 +765,55 @@
       "empty": "Geen project in deze map.",
       "noneYet": "Nog geen map aangemaakt."
     },
+    "domains": {
+      "badge": "Module 21 — stap 6",
+      "title": "Domeinen",
+      "subtitle": "Orchestratie tussen projecten: meerdere medallion-projecten in een vaste volgorde koppelen.",
+      "new": "Nieuw domein",
+      "empty": "Nog geen domein aangemaakt.",
+      "colName": "Domein",
+      "colEnvironment": "Standaardomgeving",
+      "colMaxConcurrent": "Max. gelijktijdige runs",
+      "createModal": {
+        "title": "Nieuw domein",
+        "nameLabel": "Naam",
+        "descriptionLabel": "Beschrijving",
+        "environmentLabel": "Standaardomgeving",
+        "create": "Aanmaken"
+      },
+      "detail": {
+        "back": "Terug naar domeinen",
+        "runButton": "Domein starten",
+        "runStarted": "Domeinrun gestart.",
+        "attached": "Project gekoppeld.",
+        "lastRun": "Laatste run",
+        "projectsTitle": "Gekoppelde projecten",
+        "noProjects": "Nog geen project aan dit domein gekoppeld.",
+        "attachPlaceholder": "Kies een project…",
+        "attach": "Koppelen",
+        "detach": "Loskoppelen",
+        "edgesTitle": "Afhankelijkheden tussen projecten",
+        "noEdges": "Geen afhankelijkheid gedefinieerd — alle gekoppelde projecten starten parallel.",
+        "edgeFrom": "Van",
+        "edgeTo": "Naar",
+        "addEdge": "Toevoegen"
+      },
+      "runState": {
+        "queued": "in wachtrij",
+        "running": "bezig",
+        "success": "geslaagd",
+        "failed": "mislukt",
+        "cancelled": "geannuleerd"
+      },
+      "nodeState": {
+        "pending": "wachtend",
+        "running": "bezig",
+        "success": "geslaagd",
+        "failed": "mislukt",
+        "skipped": "overgeslagen",
+        "upstream_failed": "geblokkeerd (afhankelijkheid mislukt)"
+      }
+    },
     "toRedeploy": "opnieuw te implementeren",
     "promotion": {
       "deployAction": "Naar prod deployen",
@@ -982,7 +1034,31 @@
         "ghost": "ghost",
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} taak/taken",
-        "reorganize": "Herschikken"
+        "reorganize": "Herschikken",
+        "runFlow": "Deze flow uitvoeren"
+      },
+      "runFlow": {
+        "started": "Flow-uitvoering gestart."
+      },
+      "orchestrationBanner": "Flow-gebaseerde orkestratie actief",
+      "paramsModal": {
+        "toolbarButton": "Parameters",
+        "title": "Flowparameters — {{name}}",
+        "empty": "Geen parameter gedeclareerd op deze flow.",
+        "nameLabel": "Naam",
+        "typeLabel": "Type",
+        "defaultPlaceholder": "Standaardwaarde",
+        "enumValuesPlaceholder": "Waarden (kommagescheiden)",
+        "required": "Verplicht",
+        "secretRef": "Geheime referentie",
+        "add": "Toevoegen"
+      },
+      "bindingsModal": {
+        "toolbarButton": "Koppelingen",
+        "title": "Parameterkoppelingen — {{name}}",
+        "empty": "Deze flow heeft geen gedeclareerde parameter.",
+        "literal": "Letterlijke waarde",
+        "fromParent": "Vanaf parent"
       },
       "dnd": {
         "dropHint": "Sleep hierheen om deze flow toe te voegen"

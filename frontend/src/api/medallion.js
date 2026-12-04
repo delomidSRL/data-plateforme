@@ -174,6 +174,9 @@ export const createFlowParam = (pid, flowId, payload) => apiFetch(`${base}/${pid
 export const updateFlowParam = (pid, flowId, paramId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/params/${paramId}`, { method: "PATCH", body: payload });
 export const deleteFlowParam = (pid, flowId, paramId) => apiFetch(`${base}/${pid}/flows/${flowId}/params/${paramId}`, { method: "DELETE" });
 export const moveDatasetToCanvas = (pid, flowId, did, x = 0, y = 0) => apiFetch(`${base}/${pid}/flows/${flowId}/datasets/${did}/move?x=${x}&y=${y}`, { method: "POST" });
+// Module 21 étape 4 §12 — "Exécuter ce flux" : run borné à la fermeture des datasets de ce flux
+// (voir run_scope.compute_flow_scope côté backend), même binding home que les autres boutons RUN.
+export const runFlow = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}/run`, { method: "POST" });
 
 // Module 21 étape 2/3 — couches projet (project_layers).
 export const listLayers = (pid) => apiFetch(`${base}/${pid}/layers`);
@@ -190,3 +193,26 @@ export const updateConnection = (pid, cid, payload) => apiFetch(`${base}/${pid}/
 export const deleteConnection = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}`, { method: "DELETE" });
 export const testConnection = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}/test`, { method: "POST" });
 export const getConnectionProdMapping = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}/prod-mapping`);
+
+// Module 21 étape 6 — domaines et orchestration inter-projets (medallion_domains.py).
+const domainsBase = "/api/medallion/domains";
+
+export const listDomains = () => apiFetch(`${domainsBase}/`);
+export const createDomain = (payload) => apiFetch(`${domainsBase}/`, { method: "POST", body: payload });
+export const getDomain = (did) => apiFetch(`${domainsBase}/${did}`);
+export const updateDomain = (did, payload) => apiFetch(`${domainsBase}/${did}`, { method: "PATCH", body: payload });
+export const deleteDomain = (did) => apiFetch(`${domainsBase}/${did}`, { method: "DELETE" });
+
+export const listDomainProjects = (did) => apiFetch(`${domainsBase}/${did}/projects`);
+export const attachProjectToDomain = (did, projectId) => apiFetch(`${domainsBase}/${did}/projects`, { method: "POST", body: { project_id: projectId } });
+export const detachProjectFromDomain = (did, pid) => apiFetch(`${domainsBase}/${did}/projects/${pid}`, { method: "DELETE" });
+
+export const getDomainFlow = (did) => apiFetch(`${domainsBase}/${did}/flow`);
+export const createDomainNode = (did, payload) => apiFetch(`${domainsBase}/${did}/flow/nodes`, { method: "POST", body: payload });
+export const deleteDomainNode = (did, nodeId) => apiFetch(`${domainsBase}/${did}/flow/nodes/${nodeId}`, { method: "DELETE" });
+export const createDomainEdge = (did, payload) => apiFetch(`${domainsBase}/${did}/flow/edges`, { method: "POST", body: payload });
+export const deleteDomainEdge = (did, edgeId) => apiFetch(`${domainsBase}/${did}/flow/edges/${edgeId}`, { method: "DELETE" });
+
+export const runDomain = (did, environment) => apiFetch(`${domainsBase}/${did}/run`, { method: "POST", body: environment ? { environment } : {} });
+export const listDomainRuns = (did) => apiFetch(`${domainsBase}/${did}/runs`);
+export const getDomainRun = (did, runId) => apiFetch(`${domainsBase}/${did}/runs/${runId}`);

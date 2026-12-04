@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.models.dbt_macro import DbtMacro
 from app.models.dq_flag_registry import DqFlagRegistryEntry
+from app.models.flow import ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, TransformType
 from app.models.payload_structuration import PayloadStructuration
 from app.services import dbt_macros, dbt_test_renderer, dq_flag_registry, payload_structure
@@ -185,8 +186,18 @@ def _packages_yml() -> str:
     )
 
 
-def _model_sql(ds: MedallionDataset) -> str:
-    return f"{{{{ config(materialized='{ds.materialization.value}') }}}}\n\n{ds.sql.strip()}\n"
+def _model_sql(ds: MedallionDataset, target_schema: str | None = None) -> str:
+    """Module 21 étape 4 §10 — `target_schema` (résolu depuis `project_layers.target_schema`
+    par l'appelant) devient le `schema=` explicite du modèle. La macro `generate_schema_name`
+    (déployée dans chaque projet, voir plus haut) renvoie déjà ce nom brut quand il est fourni
+    (jamais de concaténation `target.schema_custom`), donc aucun changement de macro requis.
+    `target_schema is None` (couche introuvable — ne devrait jamais arriver en pratique, voir
+    generate_project_files) omet `schema=` : dbt retombe alors sur le `+schema` de dossier de
+    dbt_project.yml, exactement le comportement d'avant cette étape."""
+    config = f"materialized='{ds.materialization.value}'"
+    if target_schema:
+        config += f", schema='{target_schema}'"
+    return f"{{{{ config({config}) }}}}\n\n{ds.sql.strip()}\n"
 
 
 def generate_project_files(
@@ -221,6 +232,21 @@ def generate_project_files(
     gold = [d for d in datasets if d.layer == MedallionLayer.gold]
     gold_dbt = [d for d in gold if d.transform_type == TransformType.dbt]
     gold_ml = [d for d in gold if d.transform_type == TransformType.python]
+
+    # Module 21 étape 4 §10 — `ds.layer_id` (posé par l'Étape 1 pour les datasets déjà
+    # existants au moment du backfill, ou par flow_crud.move_dataset_to_canvas depuis) prime ;
+    # un dataset créé depuis (create_dataset_internal/workspace_sync ne posent jamais ce champ)
+    # retombe sur la première ProjectLayer du même rôle (ordre `position`) — sans ambiguïté
+    # pour tout projet à une seule couche par rôle (le cas de 100% des projets aujourd'hui).
+    project_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
+    layers_by_id = {layer.id: layer for layer in project_layers}
+    default_layer_by_role: dict[MedallionLayer, ProjectLayer] = {}
+    for layer in project_layers:
+        default_layer_by_role.setdefault(layer.role, layer)
+
+    def _resolve_schema(ds: MedallionDataset) -> str | None:
+        layer = layers_by_id.get(ds.layer_id) or default_layer_by_role.get(ds.layer)
+        return layer.target_schema if layer else None
 
     # Module 16 extension §6 — the export renders EVERY active check as a test (rendered_tests
     # via render_for_export), not just the ones opted into live enforcement (render); the live
@@ -291,12 +317,12 @@ def generate_project_files(
     if silver:
         files["models/silver/schema.yml"] = yaml.safe_dump(_schema_yml(silver, rendered_tests.schema_by_dataset), sort_keys=False)
         for ds in silver:
-            files[f"models/silver/{ds.dbt_model_name}.sql"] = _model_sql(ds)
+            files[f"models/silver/{ds.dbt_model_name}.sql"] = _model_sql(ds, _resolve_schema(ds))
 
     if gold_dbt:
         files["models/gold/schema.yml"] = yaml.safe_dump(_schema_yml(gold_dbt, rendered_tests.schema_by_dataset), sort_keys=False)
         for ds in gold_dbt:
-            files[f"models/gold/{ds.dbt_model_name}.sql"] = _model_sql(ds)
+            files[f"models/gold/{ds.dbt_model_name}.sql"] = _model_sql(ds, _resolve_schema(ds))
 
     if gold_ml:
         files["models/gold/ml_sources.yml"] = yaml.safe_dump(_ml_sources_yml(gold_ml, rendered_tests.schema_by_dataset), sort_keys=False)

@@ -61,6 +61,7 @@ export default function Shell() {
     "/imports": t("breadcrumbs.imports"),
     "/medallion": t("breadcrumbs.medallion"),
     "/medallion/overview": t("breadcrumbs.medallionOverview"),
+    "/medallion/domains": t("breadcrumbs.domains"),
     "/orchestrators": t("breadcrumbs.orchestrators"),
     "/settings/users": t("breadcrumbs.users"),
     "/settings/ml-templates": t("breadcrumbs.mlLibrary"),
@@ -69,6 +70,7 @@ export default function Shell() {
   };
   const crumb = CRUMBS[location.pathname]
     || (location.pathname.startsWith("/servers/") ? t("breadcrumbs.serverDetail") : null)
+    || (location.pathname.startsWith("/medallion/domains/") ? t("breadcrumbs.domainDetail") : null)
     || (location.pathname.startsWith("/medallion/") ? t("breadcrumbs.medallionProject") : null)
     || (location.pathname.startsWith("/orchestrators/") ? t("breadcrumbs.orchestratorDetail") : null)
     || t("breadcrumbs.default");
@@ -82,7 +84,7 @@ export default function Shell() {
   // "/medallion/overview" (admin supervision) is a sibling route, not a child of "/medallion"
   // — but it shares the string prefix, so NavLink's default (non-`end`) matching would light
   // up both items at once. Compute this one item's active state manually, excluding overview.
-  const medallionActive = location.pathname === "/medallion" || (location.pathname.startsWith("/medallion/") && !location.pathname.startsWith("/medallion/overview"));
+  const medallionActive = location.pathname === "/medallion" || (location.pathname.startsWith("/medallion/") && !location.pathname.startsWith("/medallion/overview") && !location.pathname.startsWith("/medallion/domains"));
   const medallionNavItem = (to, icon, label) => (
     <Link to={to} className={"nav-item" + (medallionActive ? " active" : "")} onClick={() => setSideOpen(false)} title={collapsed ? label : undefined}>
       {icon}<span className="nav-text">{label}</span>
@@ -116,6 +118,7 @@ export default function Shell() {
           {navItem("/sources", Icon.db(), t("sidebar.sources"))}
           {navItem("/imports", Icon.upload(), t("sidebar.imports"))}
           {medallionNavItem("/medallion", Icon.flow(), t("sidebar.medallion"))}
+          {navItem("/medallion/domains", Icon.share(), t("sidebar.domains"))}
           {isAdmin && navItem("/medallion/overview", Icon.eye(), t("sidebar.medallionOverview"))}
 
           <div className="nav-label">{t("sidebar.sectionInfra")}</div>

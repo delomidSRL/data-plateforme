@@ -1,7 +1,7 @@
 """Module 21 étape 2 — CRUD flux / nœuds / arêtes / paramètres, par-dessus flow_crud.py /
 flow_graph.py. Un flux de portée `domain` n'est pas créable ici : il appartient à un domaine
-(étape 6, pas encore de route pour `medallion_domains`), pas à un projet — cette route ne gère
-que project_master/layer_master/child.
+(routes medallion_domains.py, étape 6), pas à un projet — cette route ne gère que
+project_master/layer_master/child.
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -13,10 +13,12 @@ from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowParam, F
 from app.models.medallion import MedallionDataset, MedallionProject
 from app.schemas.flow import (
     FlowCreate, FlowEdgeCreate, FlowEdgeOut, FlowGraphOut, FlowNodeCreate, FlowNodeOut,
-    FlowNodeUpdate, FlowOut, FlowParamCreate, FlowParamOut, FlowParamUpdate, FlowUpdate,
+    FlowNodeUpdate, FlowOut, FlowParamCreate, FlowParamOut, FlowParamUpdate, FlowRunRequest, FlowUpdate,
     FlowValidateOut, ValidationErrorOut,
 )
-from app.services import flow_crud, flow_graph
+from app.schemas.medallion import RunOut
+from app.services import flow_crud, flow_graph, run_scope
+from app.api.routes.medallion import _resolve_flow_params_for_trigger, _trigger_scoped_run
 
 router = APIRouter(prefix="/api/medallion/projects", tags=["medallion-flows"])
 
@@ -52,7 +54,7 @@ def list_flows(pid: int, layer_id: int | None = None, scope: FlowScope | None = 
 @router.post("/{pid}/flows", response_model=FlowOut, status_code=status.HTTP_201_CREATED)
 def create_flow(pid: int, payload: FlowCreate, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
     if payload.scope not in _PROJECT_SCOPES:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_scope", "message": "Un flux de portée « domain » appartient à un domaine, pas à un projet (étape 6, pas encore disponible)."})
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_scope", "message": "Un flux de portée « domain » appartient à un domaine, pas à un projet (voir /medallion/domains)."})
     if payload.scope == FlowScope.project_master and payload.layer_id is not None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_scope", "message": "Un Master Flow projet n'a pas de layer_id."})
     if payload.scope in (FlowScope.layer_master, FlowScope.child):
@@ -64,6 +66,7 @@ def create_flow(pid: int, payload: FlowCreate, project: MedallionProject = Depen
 
     try:
         flow = flow_crud.create_flow(db, project_id=project.id, domain_id=None, layer_id=payload.layer_id, scope=payload.scope, name=payload.name, description=payload.description)
+        flow_crud.flag_structural_change(db, project.id)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -231,6 +234,7 @@ def delete_edge(pid: int, flow_id: int, edge_id: int, project: MedallionProject 
     if edge is None or edge.flow_id != flow_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Arête introuvable.")
     db.delete(edge)
+    flow_crud.flag_structural_change(db, pid)
     db.commit()
     return None
 
@@ -299,3 +303,21 @@ def move_dataset(pid: int, flow_id: int, did: int, x: float = 0.0, y: float = 0.
     db.commit()
     db.refresh(node)
     return node
+
+
+# --- Exécuter ce flux (Module 21 étape 4 §12) ---
+
+@router.post("/{pid}/flows/{flow_id}/run", response_model=RunOut, status_code=status.HTTP_201_CREATED)
+async def run_flow(pid: int, flow_id: int, payload: FlowRunRequest = FlowRunRequest(), project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    """« Exécuter ce flux » — borne le dagRun à la fermeture des datasets de CE flux (et de ses
+    sous-flux, voir run_scope.compute_flow_scope), via le même mécanisme que "Lancer la
+    sélection" (merge_scopes + _trigger_scoped_run, medallion.py) : zéro nouveau code de
+    déclenchement Airflow. `payload.params` (étape 5) surcharge les paramètres de flux résolus
+    depuis le Master Flow projet — `FlowRunRequest()` par défaut couvre tout appel historique
+    sans corps."""
+    if not project.dag_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Déployez le projet avant de l'exécuter.")
+    _get_project_flow(pid, flow_id, db)
+    scope = run_scope.compute_flow_scope(db, flow_id)
+    params = _resolve_flow_params_for_trigger(db, project, payload.params)
+    return await _trigger_scoped_run(db, project, scope, project.home_binding, params=params)

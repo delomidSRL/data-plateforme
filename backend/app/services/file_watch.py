@@ -81,7 +81,7 @@ def _trigger_pipeline_relaunch(db: Session, fi: FileImport, project: MedallionPr
         event.pipeline_trigger_error = str(exc)
         return
     try:
-        runs = asyncio.run(pipeline_trigger.trigger_run(db, project, binding, RunTriggerRequest()))
+        runs = asyncio.run(pipeline_trigger.trigger_run(db, project, binding, RunTriggerRequest(), trigger="watch"))
         event.pipeline_triggered = True
         event.pipeline_run_id = runs[0].id if runs else None
     except pipeline_trigger.PipelineTriggerError as exc:

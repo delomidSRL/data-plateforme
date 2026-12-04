@@ -33,16 +33,27 @@ logger = logging.getLogger(__name__)
 def run_dbt(
     dbt_bin: str, project_dir: str, profiles_dir: str, dbt_target: str, subcommand: str,
     layer: str | None = None, progress_file: str | None = None, result_snapshot: str | None = None,
+    canvas_models: list[str] | None = None,
     **context,
 ) -> None:
     dag_run = context.get("dag_run")
     conf = (dag_run.conf if dag_run else None) or {}
 
+    # Module 21 étape 4 §8 — `canvas_models` (fourni UNIQUEMENT par dag_flows.py.j2, jamais par
+    # dag.py.j2) est la sélection statique propre au canvas de CE task, posée au rendu du DAG,
+    # indépendante d'une éventuelle run scopée (`dag_run.conf`, bouton RUN / "Exécuter ce flux")
+    # qui la restreint encore via intersection. Absent (tout projet legacy) : aucune des
+    # branches `canvas_models is not None` ci-dessous n'est jamais prise, donc le comportement
+    # est identique à l'octet à avant cette étape.
     models: list[str] | None = None  # None = run everything (default), [] = nothing to do, [..] = scoped
     if subcommand == "run" and layer in ("silver", "gold"):
         key = f"{layer}_models"
         if key in conf:
             models = conf[key]
+            if canvas_models is not None:
+                models = sorted(set(models) & set(canvas_models))
+        elif canvas_models is not None:
+            models = canvas_models
     elif subcommand == "test":
         if "silver_models" in conf or "gold_models" in conf:
             models = sorted(set(conf.get("silver_models") or []) | set(conf.get("gold_models") or []))
@@ -56,6 +67,17 @@ def run_dbt(
     elif subcommand == "run" and layer:
         cmd += ["--select", layer]
     cmd += ["--project-dir", project_dir, "--profiles-dir", profiles_dir, "--target", dbt_target, "--no-use-colors", "--log-format", "json"]
+
+    # Module 21 étape 5 §4 — `conf["params"]` n'existe QUE pour un run déclenché côté API sur un
+    # projet orchestration_mode='flows' (voir app.services.flow_params/_trigger_scoped_run) ;
+    # absent pour tout projet legacy et pour dag.py.j2 (jamais ce kwarg) => aucune des lignes
+    # ci-dessous n'est jamais atteinte pour un projet legacy, comportement identique à l'octet.
+    flow_params = conf.get("params")
+    if flow_params:
+        effective_params = dict(flow_params)
+        if dag_run is not None:
+            effective_params["ROOT_RUN_ID"] = dag_run.run_id
+        cmd += ["--vars", json.dumps(effective_params)]
 
     progress_path = os.path.join(project_dir, "target", progress_file) if progress_file else None
     if progress_path:

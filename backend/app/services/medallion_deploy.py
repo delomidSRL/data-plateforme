@@ -10,7 +10,7 @@ from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProj
 from app.models.payload_structuration import PayloadStructuration
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.models.project_file_conflict import ConflictTrigger
-from app.services import airflow_api, dag_render, dbt_project, ssh, workspace, workspace_merge, workspace_sync
+from app.services import airflow_api, dag_render, dbt_project, flow_params, ssh, workspace, workspace_merge, workspace_sync
 from app.services.airflow_instances import DeployTarget
 from app.core.security import decrypt_secret
 
@@ -155,6 +155,13 @@ async def build_project(
     base_url, admin_user, admin_password = target.airflow.base_url, target.airflow.username, target.airflow.password
     environment = binding.environment.value
 
+    # 0. Module 21 étape 5 §6 — validation statique des liaisons de paramètres de flux, avant
+    # tout effet de bord (dbt/SSH/connexions Airflow) : zéro erreur possible pour un projet sans
+    # aucun FlowParam déclaré (100% des projets actuels).
+    param_errors = flow_params.validate_param_bindings(db, project.id)
+    if param_errors:
+        raise flow_params.FlowParamValidationFailed(param_errors)
+
     # 1. generate dbt project files
     wh_host, wh_port = _resolve_endpoint(warehouse, target)
     warehouse_dict = {
@@ -224,7 +231,7 @@ async def build_project(
 
     # 3. render (always the BASE, unsuffixed dag_id — §2: never bake an environment-suffixed
     # id into what gets captured) + deposit the DAG under this binding's actual, suffixed name.
-    base_dag_content = dag_render.render_dag(project, datasets, object_store, target.dbt_bin)
+    base_dag_content = dag_render.render_dag_for_project(db, project, datasets, object_store, target.dbt_bin)
     base_dag_id = dag_render.dag_id_for_project(project)
     deployed_dag_id = dag_render.dag_id_for_environment(project, environment)
     deployed_dag_content = dag_render.apply_environment_suffix(base_dag_content, project, environment)

@@ -171,6 +171,7 @@ class FlowNodeCreate(BaseModel):
     dataset_id: int | None = None
     is_ghost: bool = False
     ref_flow_id: int | None = None
+    ref_project_id: int | None = None
     x: float = 0.0
     y: float = 0.0
 
@@ -180,8 +181,8 @@ class FlowNodeCreate(BaseModel):
             raise ValueError("Un nœud DATASET nécessite dataset_id.")
         if self.kind == FlowNodeKind.FLOW and self.ref_flow_id is None:
             raise ValueError("Un nœud FLOW nécessite ref_flow_id.")
-        if self.kind == FlowNodeKind.PROJECT:
-            raise ValueError("Un nœud PROJECT n'est créable que dans un flux de domaine (étape 6, pas encore disponible).")
+        if self.kind == FlowNodeKind.PROJECT and self.ref_project_id is None:
+            raise ValueError("Un nœud PROJECT nécessite ref_project_id.")
         return self
 
 
@@ -285,3 +286,11 @@ class ValidationErrorOut(BaseModel):
 class FlowValidateOut(BaseModel):
     ok: bool
     errors: list[ValidationErrorOut] = Field(default_factory=list)
+
+
+class FlowRunRequest(BaseModel):
+    """« Exécuter ce flux » (étape 4) — surcharges explicites de paramètres de flux (étape 5,
+    §8) au déclenchement, ex. RUN_DATE. Toutes les requêtes historiques sans corps (`runFlow`
+    côté frontend n'en envoyait aucun) restent valides : la route garde `FlowRunRequest()` comme
+    défaut."""
+    params: dict[str, str] = Field(default_factory=dict)

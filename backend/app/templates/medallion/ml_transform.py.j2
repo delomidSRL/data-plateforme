@@ -42,5 +42,11 @@ def run_ml_transform(warehouse_conn_id: str, input_schemas: dict, output_schema:
         _write_chunk(engine, output_schema, name, df, replace=True)
         logger.info("ML transform wrote %s rows to %s.%s", len(df), output_schema, name)
 
-    exec_globals = {"read_table": read_table, "write_table": write_table, "pd": pd}
+    # Module 21 étape 5 §4 — mêmes paramètres de flux résolus que run_dbt/ingest_bronze, exposés
+    # au code Python de l'utilisateur (absents/{} pour tout projet legacy).
+    flow_params = dict(conf.get("params") or {})
+    if dag_run is not None and flow_params:
+        flow_params["ROOT_RUN_ID"] = dag_run.run_id
+
+    exec_globals = {"read_table": read_table, "write_table": write_table, "pd": pd, "params": flow_params}
     exec(python_code, exec_globals)

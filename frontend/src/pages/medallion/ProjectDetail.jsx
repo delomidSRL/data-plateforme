@@ -700,6 +700,9 @@ export default function ProjectDetail({ readOnly = false }) {
             </div>
           )}
           {project.has_pending_changes && <Badge tone="neutral">{t("medallion.toRedeploy")}</Badge>}
+          {project.orchestration_mode === "flows" && (
+            <Badge tone="accent">{t("medallion.flowWorkspace.orchestrationBanner")}</Badge>
+          )}
           <Badge tone={STATUS_TONE[project.status]}>{STATUS_LABEL[project.status]}</Badge>
           {!readOnly && project.status !== "draft" && (
             <Button variant="ghost" className="inline" disabled={pausing} onClick={handlePauseToggle}>

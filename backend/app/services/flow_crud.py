@@ -8,8 +8,25 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
-from app.models.medallion import MedallionDataset
+from app.models.medallion import MedallionDataset, MedallionProject, OrchestrationMode
 from app.services import flow_graph
+
+
+def flag_structural_change(db: Session, project_id: int | None) -> None:
+    """Module 21 étape 4 §1/§2 — tout changement structurel (déplacement/ajout de canvas,
+    arête modifiée...) bascule un projet `legacy` vers `flows` de façon permanente (le spec ne
+    décrit pas de retour arrière) et marque `has_pending_changes` comme toute autre édition
+    structurelle (même convention que medallion_crud.create_dataset_internal) — le nouveau DAG
+    shape n'existe qu'au prochain build. No-op pour un flux de portée domaine (`project_id`
+    None, Étape 6, hors d'atteinte ici)."""
+    if project_id is None:
+        return
+    project = db.get(MedallionProject, project_id)
+    if project is None:
+        return
+    if project.orchestration_mode == OrchestrationMode.legacy:
+        project.orchestration_mode = OrchestrationMode.flows
+    project.has_pending_changes = True
 
 
 def create_flow(
@@ -33,6 +50,21 @@ def add_node(
     except flow_graph.FlowGraphError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": exc.code, "message": exc.message}) from exc
 
+    if kind == FlowNodeKind.PROJECT:
+        # Module 21 étape 6 §3 — "domaine -> projet -> domaine" : un nœud PROJECT ne référence
+        # qu'un projet déjà rattaché à CE domaine (flow_graph.validate_domain_node_scope, écrite
+        # à l'étape 1, jamais câblée jusqu'ici).
+        ref_project = db.get(MedallionProject, ref_project_id) if ref_project_id is not None else None
+        if ref_project is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_scope", "message": "Un nœud PROJECT doit référencer un projet existant."},
+            )
+        try:
+            flow_graph.validate_domain_node_scope(flow, ref_project.domain_id)
+        except flow_graph.FlowGraphError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": exc.code, "message": exc.message}) from exc
+
     if kind == FlowNodeKind.FLOW and ref_flow_id is not None:
         # La fermeture FLOW -> FLOW se vérifie sur TOUS les nœuds FLOW existants (un cycle peut
         # se fermer via un flux d'un autre projet/couche que celui qu'on édite) — pas seulement
@@ -48,6 +80,7 @@ def add_node(
     node = FlowNode(flow_id=flow.id, kind=kind, dataset_id=dataset_id, is_ghost=is_ghost, ref_flow_id=ref_flow_id, ref_project_id=ref_project_id, x=x, y=y)
     db.add(node)
     db.flush()
+    flag_structural_change(db, flow.project_id)
     return node
 
 
@@ -63,6 +96,7 @@ def add_edge(db: Session, flow: Flow, from_node_id: int, to_node_id: int) -> Flo
     edge = FlowEdge(flow_id=flow.id, from_node_id=from_node_id, to_node_id=to_node_id)
     db.add(edge)
     db.flush()
+    flag_structural_change(db, flow.project_id)
     return edge
 
 
@@ -77,8 +111,10 @@ def delete_flow(db: Session, flow: Flow) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "flow_referenced", "message": "Ce flux est référencé par d'autres flux ; retirez-le d'abord de ces flux.", "parent_flow_ids": parents},
         )
+    project_id = flow.project_id
     db.delete(flow)
     db.flush()
+    flag_structural_change(db, project_id)
 
 
 def delete_node(db: Session, node: FlowNode) -> None:
@@ -90,8 +126,11 @@ def delete_node(db: Session, node: FlowNode) -> None:
         if dataset is not None:
             dataset.flow_id = None
             dataset.layer_id = None
+    owning_flow = db.get(Flow, node.flow_id)
     db.delete(node)
     db.flush()
+    if owning_flow is not None:
+        flag_structural_change(db, owning_flow.project_id)
 
 
 def detach_node(db: Session, node: FlowNode) -> None:
@@ -104,8 +143,11 @@ def detach_node(db: Session, node: FlowNode) -> None:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": "detach_not_applicable", "message": "« Retirer du flux » ne s'applique qu'à un nœud FLOW (référence à un autre flux)."},
         )
+    owning_flow = db.get(Flow, node.flow_id)
     db.delete(node)
     db.flush()
+    if owning_flow is not None:
+        flag_structural_change(db, owning_flow.project_id)
 
 
 def move_dataset_to_canvas(db: Session, dataset: MedallionDataset, target_flow: Flow, *, x: float = 0.0, y: float = 0.0) -> FlowNode:
@@ -135,6 +177,7 @@ def move_dataset_to_canvas(db: Session, dataset: MedallionDataset, target_flow: 
     node = FlowNode(flow_id=target_flow.id, kind=FlowNodeKind.DATASET, dataset_id=dataset.id, is_ghost=False, x=x, y=y)
     db.add(node)
     db.flush()
+    flag_structural_change(db, target_flow.project_id)
     return node
 
 

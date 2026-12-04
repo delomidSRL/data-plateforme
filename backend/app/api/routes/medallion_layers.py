@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.models.flow import Flow, ProjectConnection, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionProject
 from app.schemas.flow import LayerReorderRequest, ProjectLayerCreate, ProjectLayerOut, ProjectLayerRetarget, ProjectLayerUpdate
+from app.services import flow_crud
 
 router = APIRouter(prefix="/api/medallion/projects", tags=["medallion-layers"])
 
@@ -41,6 +42,7 @@ def create_layer(pid: int, payload: ProjectLayerCreate, project: MedallionProjec
         target_connection_id=connection.id, target_schema=payload.target_schema, target_prefix=payload.target_prefix,
     )
     db.add(layer)
+    flow_crud.flag_structural_change(db, project.id)
     try:
         db.commit()
     except IntegrityError:
@@ -71,6 +73,7 @@ def reorder_layers(pid: int, payload: LayerReorderRequest, project: MedallionPro
         if layer is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Couche {entry.id} introuvable.")
         layer.position = entry.position
+    flow_crud.flag_structural_change(db, project.id)
     db.commit()
     return db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
 
@@ -95,6 +98,7 @@ def retarget_layer(pid: int, layer_id: int, payload: ProjectLayerRetarget, proje
     layer.target_connection_id = connection.id
     layer.target_schema = payload.target_schema
     layer.target_prefix = payload.target_prefix
+    flow_crud.flag_structural_change(db, project.id)
     db.commit()
     db.refresh(layer)
     return layer
@@ -108,6 +112,7 @@ def delete_layer(pid: int, layer_id: int, project: MedallionProject = Depends(ge
     if db.query(Flow).filter(Flow.layer_id == layer.id).first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette couche a des flux (canvas enfant / Master Flow) ; supprimez-les d'abord.")
     db.delete(layer)
+    flow_crud.flag_structural_change(db, project.id)
     db.commit()
     return None
 

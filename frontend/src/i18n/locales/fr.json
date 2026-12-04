@@ -40,6 +40,7 @@
     "sources": "Sources de données",
     "imports": "Imports de fichiers",
     "medallion": "Médaillon",
+    "domains": "Domaines",
     "medallionOverview": "Médaillons par utilisateur",
     "servers": "Serveurs",
     "orchestrators": "Orchestrateurs",
@@ -64,6 +65,8 @@
     "sources": "Data · Sources de données",
     "imports": "Data · Imports de fichiers",
     "medallion": "Data · Médaillon",
+    "domains": "Data · Domaines",
+    "domainDetail": "Data · Domaines · Détail",
     "medallionOverview": "Data · Médaillons par utilisateur",
     "medallionProject": "Data · Médaillon · Projet",
     "users": "Paramètres · Gestion des utilisateurs",
@@ -762,6 +765,55 @@
       "empty": "Aucun projet dans ce dossier.",
       "noneYet": "Aucun dossier créé pour l'instant."
     },
+    "domains": {
+      "badge": "Module 21 — étape 6",
+      "title": "Domaines",
+      "subtitle": "Orchestration inter-projets : enchaîner plusieurs projets médaillon dans un ordre défini.",
+      "new": "Nouveau domaine",
+      "empty": "Aucun domaine créé pour l'instant.",
+      "colName": "Domaine",
+      "colEnvironment": "Environnement par défaut",
+      "colMaxConcurrent": "Runs simultanés max.",
+      "createModal": {
+        "title": "Nouveau domaine",
+        "nameLabel": "Nom",
+        "descriptionLabel": "Description",
+        "environmentLabel": "Environnement par défaut",
+        "create": "Créer"
+      },
+      "detail": {
+        "back": "Retour aux domaines",
+        "runButton": "Lancer le domaine",
+        "runStarted": "Run de domaine lancé.",
+        "attached": "Projet rattaché.",
+        "lastRun": "Dernier run",
+        "projectsTitle": "Projets rattachés",
+        "noProjects": "Aucun projet rattaché à ce domaine.",
+        "attachPlaceholder": "Choisir un projet…",
+        "attach": "Attacher",
+        "detach": "Détacher",
+        "edgesTitle": "Dépendances entre projets",
+        "noEdges": "Aucune dépendance définie — tous les projets rattachés démarrent en parallèle.",
+        "edgeFrom": "Depuis",
+        "edgeTo": "Vers",
+        "addEdge": "Ajouter"
+      },
+      "runState": {
+        "queued": "en attente",
+        "running": "en cours",
+        "success": "succès",
+        "failed": "échec",
+        "cancelled": "annulé"
+      },
+      "nodeState": {
+        "pending": "en attente",
+        "running": "en cours",
+        "success": "succès",
+        "failed": "échec",
+        "skipped": "ignoré",
+        "upstream_failed": "bloqué (dépendance en échec)"
+      }
+    },
     "toRedeploy": "à redéployer",
     "promotion": {
       "deployAction": "Déployer sur la prod",
@@ -982,7 +1034,31 @@
         "ghost": "fantôme",
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} tâche(s)",
-        "reorganize": "Réorganiser"
+        "reorganize": "Réorganiser",
+        "runFlow": "Exécuter ce flux"
+      },
+      "runFlow": {
+        "started": "Exécution du flux lancée."
+      },
+      "orchestrationBanner": "Orchestration par flux active",
+      "paramsModal": {
+        "toolbarButton": "Paramètres",
+        "title": "Paramètres de flux — {{name}}",
+        "empty": "Aucun paramètre déclaré sur ce flux.",
+        "nameLabel": "Nom",
+        "typeLabel": "Type",
+        "defaultPlaceholder": "Valeur par défaut",
+        "enumValuesPlaceholder": "Valeurs (séparées par des virgules)",
+        "required": "Requis",
+        "secretRef": "Référence secrète",
+        "add": "Ajouter"
+      },
+      "bindingsModal": {
+        "toolbarButton": "Liaisons",
+        "title": "Liaisons de paramètres — {{name}}",
+        "empty": "Ce flux n'a aucun paramètre déclaré.",
+        "literal": "Valeur littérale",
+        "fromParent": "Depuis le parent"
       },
       "dnd": {
         "dropHint": "Déposer pour ajouter ce flux ici"

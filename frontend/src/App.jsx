@@ -21,6 +21,8 @@ import ImportsList from "./pages/imports/ImportsList.jsx";
 import ProjectsList from "./pages/medallion/ProjectsList.jsx";
 import ProjectDetail from "./pages/medallion/ProjectDetail.jsx";
 import AdminOverview from "./pages/medallion/AdminOverview.jsx";
+import DomainsList from "./pages/medallion/DomainsList.jsx";
+import DomainDetail from "./pages/medallion/DomainDetail.jsx";
 
 export default function App() {
   return (
@@ -47,6 +49,9 @@ export default function App() {
                 <Route path="/medallion/:id" element={<ProjectDetail />} />
                 {/* Module 21 étape 3 — lien profond vers un canvas de flux précis (FlowWorkspace lit flowId/?node= en plus de id). */}
                 <Route path="/medallion/:id/flows/:flowId" element={<ProjectDetail />} />
+                {/* Module 21 étape 6 — domaines : fonctionnalité ordinaire par propriétaire, pas une supervision admin (RequireAdmin ne s'applique pas ici). */}
+                <Route path="/medallion/domains" element={<DomainsList />} />
+                <Route path="/medallion/domains/:id" element={<DomainDetail />} />
                 <Route element={<RequireAdmin />}>
                   <Route path="/medallion/overview" element={<AdminOverview />} />
                   <Route path="/medallion/overview/:id" element={<ProjectDetail readOnly />} />

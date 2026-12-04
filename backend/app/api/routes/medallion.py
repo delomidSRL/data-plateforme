@@ -27,6 +27,7 @@ from app.models.medallion import (
     MedallionProject,
     MedallionRun,
     MedallionVersion,
+    OrchestrationMode,
     ProjectStatus,
     RunState,
     TestStatus,
@@ -104,7 +105,7 @@ from app.schemas.payload_structuration import (
     StructurationUpdate,
 )
 from app.schemas.file_import import ColumnsOut, FileImportOut, ImportFromObjectStoreCreate, ObjectStoreColumnsRequest
-from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
+from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_params, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
 from app.services.ai_config import get_ai_config
 from app.services.superset_instances import get_superset_config
 from app.services.medallion_crud import create_dataset_internal, layer_rank, validate_lineage
@@ -589,13 +590,21 @@ def preview_structuration_silver_table(
     )
 
 
-async def _trigger_scoped_run(db: Session, project: MedallionProject, scope: run_scope.RunScope, binding: ProjectEnvironmentBinding) -> MedallionRun:
+async def _trigger_scoped_run(
+    db: Session, project: MedallionProject, scope: run_scope.RunScope, binding: ProjectEnvironmentBinding,
+    params: dict[str, str] | None = None, trigger: str = "manual",
+) -> MedallionRun:
     """Partagé par le bouton RUN d'un seul nœud et "Lancer la sélection" (plusieurs nœuds à
     la fois, voir run_scope.merge_scopes), pour dev comme pour un binding prod (Module 20) —
     tout ce qui suit le calcul du `RunScope` est identique dans tous les cas : dépause le DAG
     si besoin, déclenche le dagRun borné via `scope.conf()`, et pose le node_plan qui alimente
     le statut par nœud et l'historique. Tout est résolu depuis `binding`, jamais `project`
-    directement — c'est ce qui permet de cibler un binding non-home."""
+    directement — c'est ce qui permet de cibler un binding non-home.
+
+    Module 21 étape 5 — `params` (déjà résolu par l'appelant via flow_params.resolve_project_params,
+    None pour tout projet legacy) est fusionné dans `conf["params"]` ; absent, `conf` ne porte
+    jamais cette clé, donc dbt_run.py.j2/ingest_bronze.py.j2/ml_transform.py.j2 ne prennent jamais
+    leur branche "--vars"/"params" pour un projet legacy — comportement runtime inchangé."""
     target = _resolve_binding_deploy_target(db, project, binding)
     airflow_conf = target.airflow
     try:
@@ -605,21 +614,43 @@ async def _trigger_scoped_run(db: Session, project: MedallionProject, scope: run
     except airflow_api.AirflowAPIError:
         pass  # best-effort — if this fails, trigger_dag_run below surfaces its own clear error
 
+    conf = scope.conf()
+    resolved_params = None
+    if params is not None:
+        resolved_params = flow_params.with_system_params(params, environment=project.target.value, trigger=trigger)
+        conf["params"] = resolved_params
+
     try:
         result = await airflow_api.trigger_dag_run(
-            airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, conf=scope.conf(),
+            airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, conf=conf,
         )
     except airflow_api.AirflowAPIError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
+    node_plan = {"target_key": scope.target_key, "nodes": scope.node_task_map, "models": scope.node_model_map}
+    if resolved_params is not None:
+        node_plan["params_effective"] = {**resolved_params, "ROOT_RUN_ID": result.get("dag_run_id")}
+
     run = MedallionRun(
         project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
-        node_plan={"target_key": scope.target_key, "nodes": scope.node_task_map, "models": scope.node_model_map},
+        node_plan=node_plan,
     )
     db.add(run)
     db.commit()
     db.refresh(run)
     return run
+
+
+def _resolve_flow_params_for_trigger(db: Session, project: MedallionProject, overrides: dict[str, str]) -> dict[str, str] | None:
+    """Module 21 étape 5 §2 — la résolution n'a d'effet observable que pour un projet déjà en
+    orchestration_mode='flows' (dag.py.j2 ne lit jamais conf["params"]) ; None pour tout projet
+    legacy, pour que _trigger_scoped_run ne pose jamais cette clé dans `conf`."""
+    if project.orchestration_mode != OrchestrationMode.flows:
+        return None
+    try:
+        return flow_params.resolve_project_params(db, project.id, overrides)
+    except flow_params.FlowParamError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": exc.code, "message": exc.message, "flow_id": exc.flow_id, "param_name": exc.param_name})
 
 
 def _structured_bronze_ids(db: Session, datasets: list[MedallionDataset]) -> set[int]:
@@ -642,7 +673,8 @@ async def run_to_node(did: int, payload: RunNodeRequest, db: Session = Depends(g
 
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
     scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets))
-    return await _trigger_scoped_run(db, project, scope, project.home_binding)
+    params = _resolve_flow_params_for_trigger(db, project, payload.params)
+    return await _trigger_scoped_run(db, project, scope, project.home_binding, params=params)
 
 
 @router.post("/{pid}/bindings/{env}/datasets/{did}/run", response_model=RunOut, status_code=status.HTTP_201_CREATED)
@@ -658,7 +690,8 @@ async def run_to_node_for_binding(env: str, did: int, payload: RunNodeRequest, d
 
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
     scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets))
-    return await _trigger_scoped_run(db, project, scope, binding)
+    params = _resolve_flow_params_for_trigger(db, project, payload.params)
+    return await _trigger_scoped_run(db, project, scope, binding, params=params)
 
 
 @router.post("/{pid}/run-selection", response_model=RunOut, status_code=status.HTTP_201_CREATED)
@@ -682,7 +715,8 @@ async def run_selection(payload: RunSelectionRequest, db: Session = Depends(get_
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
         scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids))
 
-    return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), project.home_binding)
+    params = _resolve_flow_params_for_trigger(db, project, payload.params)
+    return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), project.home_binding, params=params)
 
 
 @router.post("/{pid}/bindings/{env}/run-selection", response_model=RunOut, status_code=status.HTTP_201_CREATED)
@@ -705,7 +739,8 @@ async def run_selection_for_binding(env: str, payload: RunSelectionRequest, db: 
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
         scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids))
 
-    return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), binding)
+    params = _resolve_flow_params_for_trigger(db, project, payload.params)
+    return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), binding, params=params)
 
 
 def _describe_bronze_sources(db: Session, bronze: list[MedallionDataset]) -> list[PreflightSourceOut]:
@@ -1264,7 +1299,7 @@ def preview_project(db: Session = Depends(get_db), project: MedallionProject = D
     warehouse_dict = {"host": warehouse.host, "port": warehouse.port, "username": warehouse.username, "password": "••••••••", "database_name": warehouse.database_name}
     try:
         dbt_files = dbt_project.generate_project_files(db, project, datasets, warehouse_dict)
-        dag_py = dag_render.render_dag(project, datasets, object_store)
+        dag_py = dag_render.render_dag_for_project(db, project, datasets, object_store)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Génération impossible : {exc}")
 
@@ -1386,6 +1421,15 @@ async def _build_binding(
         binding.status = ProjectStatus.error
         db.commit()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except flow_params.FlowParamValidationFailed as exc:
+        # Module 21 étape 5 §6 — validation statique des liaisons de paramètres de flux, avant
+        # tout effet de bord (medallion_deploy.build_project la lève avant même de générer les
+        # fichiers dbt) — rien n'a été déployé.
+        binding.status = ProjectStatus.error
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=[
+            {"code": e.code, "message": e.message, "flow_id": e.flow_id, "param_name": e.param_name} for e in exc.errors
+        ])
     except Exception as exc:
         binding.status = ProjectStatus.error
         db.commit()

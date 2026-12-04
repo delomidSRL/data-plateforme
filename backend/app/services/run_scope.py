@@ -8,7 +8,11 @@ comportement d'aujourd'hui — ce module est la seule source de vérité qui le 
 """
 from dataclasses import dataclass, field
 
+from sqlalchemy.orm import Session
+
+from app.models.flow import Flow, FlowNode, FlowNodeKind
 from app.models.medallion import MedallionDataset, MedallionLayer, TransformType
+from app.services import payload_structure
 from app.services.dag_render import _dataset_table_name, _safe_identifier
 
 STAGE_PREFIX = {"unpacked": "01_unpacked", "typed": "02_typed"}
@@ -203,3 +207,49 @@ def merge_scopes(scopes: list[RunScope]) -> RunScope:
         node_task_map=node_task_map,
         node_model_map=node_model_map,
     )
+
+
+def _flow_dataset_ids(db: Session, flow_id: int, seen_flows: set[int] | None = None) -> set[int]:
+    """Module 21 étape 4 §11 — ferme récursivement les FlowNode(DATASET) d'un flux et de ses
+    sous-flux (kind=FLOW -> ref_flow_id). Garde anti-cycle défensive (flow_graph.py empêche déjà
+    tout cycle FLOW -> FLOW à l'écriture, add_node — ne devrait jamais se déclencher en
+    pratique). Nœuds PROJECT (portée inter-projets, Étape 6) ignorés — hors d'atteinte ici,
+    comme dans le reste du module 21 à ce stade."""
+    seen_flows = seen_flows if seen_flows is not None else set()
+    if flow_id in seen_flows:
+        return set()
+    seen_flows.add(flow_id)
+    dataset_ids: set[int] = set()
+    for node in db.query(FlowNode).filter(FlowNode.flow_id == flow_id).all():
+        if node.kind == FlowNodeKind.DATASET and node.dataset_id is not None:
+            dataset_ids.add(node.dataset_id)
+        elif node.kind == FlowNodeKind.FLOW and node.ref_flow_id is not None:
+            dataset_ids |= _flow_dataset_ids(db, node.ref_flow_id, seen_flows)
+    return dataset_ids
+
+
+def compute_flow_scope(db: Session, flow_id: int) -> RunScope:
+    """Module 21 étape 4 §11 — "Exécuter ce flux" (bouton sur un canvas ou un nœud FLOW) :
+    ferme le flux sur ses datasets réels (`_flow_dataset_ids`), puis réutilise tel quel
+    `compute_run_scope` (par dataset) + `merge_scopes` — même pipeline que "Lancer la
+    sélection", zéro nouveau code de déclenchement Airflow (voir _trigger_scoped_run,
+    medallion.py)."""
+    flow = db.get(Flow, flow_id)
+    project_id = flow.project_id if flow else None
+    dataset_ids = _flow_dataset_ids(db, flow_id)
+
+    empty = RunScope(target_key=f"flow:{flow_id}", target_layer="mixed", target_node_names=[], silver_models=[], gold_models=[], node_task_map={}, node_model_map={})
+    if project_id is None or not dataset_ids:
+        return empty
+
+    datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project_id).all()
+    by_id = {d.id: d for d in datasets}
+    structured = payload_structure.bulk_structured(db, datasets)
+    structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
+
+    scopes = [compute_run_scope(datasets, by_id[did], None, structured_bronze_ids) for did in dataset_ids if did in by_id]
+    if not scopes:
+        return empty
+    merged = merge_scopes(scopes)
+    merged.target_key = f"flow:{flow_id}"
+    return merged

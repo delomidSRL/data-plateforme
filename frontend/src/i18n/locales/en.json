@@ -40,6 +40,7 @@
     "sources": "Data sources",
     "imports": "File imports",
     "medallion": "Medallion",
+    "domains": "Domains",
     "medallionOverview": "Medallions by user",
     "servers": "Servers",
     "orchestrators": "Orchestrators",
@@ -64,6 +65,8 @@
     "sources": "Data · Data sources",
     "imports": "Data · File imports",
     "medallion": "Data · Medallion",
+    "domains": "Data · Domains",
+    "domainDetail": "Data · Domains · Detail",
     "medallionOverview": "Data · Medallions by user",
     "medallionProject": "Data · Medallion · Project",
     "users": "Settings · User management",
@@ -762,6 +765,55 @@
       "empty": "No project in this folder.",
       "noneYet": "No folder created yet."
     },
+    "domains": {
+      "badge": "Module 21 — step 6",
+      "title": "Domains",
+      "subtitle": "Cross-project orchestration: chain several medallion projects in a defined order.",
+      "new": "New domain",
+      "empty": "No domain created yet.",
+      "colName": "Domain",
+      "colEnvironment": "Default environment",
+      "colMaxConcurrent": "Max concurrent runs",
+      "createModal": {
+        "title": "New domain",
+        "nameLabel": "Name",
+        "descriptionLabel": "Description",
+        "environmentLabel": "Default environment",
+        "create": "Create"
+      },
+      "detail": {
+        "back": "Back to domains",
+        "runButton": "Run domain",
+        "runStarted": "Domain run started.",
+        "attached": "Project attached.",
+        "lastRun": "Last run",
+        "projectsTitle": "Attached projects",
+        "noProjects": "No project attached to this domain.",
+        "attachPlaceholder": "Choose a project…",
+        "attach": "Attach",
+        "detach": "Detach",
+        "edgesTitle": "Dependencies between projects",
+        "noEdges": "No dependency defined — every attached project starts in parallel.",
+        "edgeFrom": "From",
+        "edgeTo": "To",
+        "addEdge": "Add"
+      },
+      "runState": {
+        "queued": "queued",
+        "running": "running",
+        "success": "success",
+        "failed": "failed",
+        "cancelled": "cancelled"
+      },
+      "nodeState": {
+        "pending": "pending",
+        "running": "running",
+        "success": "success",
+        "failed": "failed",
+        "skipped": "skipped",
+        "upstream_failed": "blocked (upstream failed)"
+      }
+    },
     "toRedeploy": "needs redeploy",
     "promotion": {
       "deployAction": "Deploy to prod",
@@ -982,7 +1034,31 @@
         "ghost": "ghost",
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} task(s)",
-        "reorganize": "Reorganize"
+        "reorganize": "Reorganize",
+        "runFlow": "Run this flow"
+      },
+      "runFlow": {
+        "started": "Flow run started."
+      },
+      "orchestrationBanner": "Flow-based orchestration active",
+      "paramsModal": {
+        "toolbarButton": "Parameters",
+        "title": "Flow parameters — {{name}}",
+        "empty": "No parameter declared on this flow.",
+        "nameLabel": "Name",
+        "typeLabel": "Type",
+        "defaultPlaceholder": "Default value",
+        "enumValuesPlaceholder": "Values (comma-separated)",
+        "required": "Required",
+        "secretRef": "Secret reference",
+        "add": "Add"
+      },
+      "bindingsModal": {
+        "toolbarButton": "Bindings",
+        "title": "Parameter bindings — {{name}}",
+        "empty": "This flow has no declared parameter.",
+        "literal": "Literal value",
+        "fromParent": "From parent"
       },
       "dnd": {
         "dropHint": "Drop to add this flow here"
