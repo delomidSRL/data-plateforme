@@ -83,6 +83,16 @@ class RunState(str, enum.Enum):
     failed = "failed"
 
 
+class OrchestrationMode(str, enum.Enum):
+    """Module 21 §1 point 9 — migration transparente. 'legacy' (défaut, y compris pour tous
+    les projets déjà existants après la migration) garde dag.py.j2 strictement inchangé ;
+    'flows' (étape 4, pas encore) compile dag_flows.py.j2 à partir des canvas. Ce champ n'est
+    lu par AUCUN code existant à cette étape — render_dag()/build_project() ne le consultent
+    pas — donc l'ajouter ne change rien d'observable tant qu'il reste 'legacy'."""
+    legacy = "legacy"
+    flows = "flows"
+
+
 class MedallionFolder(Base):
     """Module 15 — a purely organizational container over a user's own medallion projects
     (Module 9 ownership remains the only authority on visibility/rights; a folder never
@@ -127,6 +137,12 @@ class MedallionProject(Base):
     workspace_parse_status: Mapped[WorkspaceParseStatus] = mapped_column(Enum(WorkspaceParseStatus, name="medallion_workspace_parse_status"), default=WorkspaceParseStatus.ok, nullable=False)
     workspace_parse_errors: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    # Module 21 (+) — nullable/'legacy' par défaut : aucun des deux n'est lu par dag_render ou
+    # medallion_deploy aujourd'hui, donc ajouter ces colonnes ne change rien d'observable pour
+    # un projet qui ne les a jamais renseignées (voir OrchestrationMode's own docstring).
+    domain_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_domains.id", ondelete="SET NULL"), nullable=True)
+    orchestration_mode: Mapped[OrchestrationMode] = mapped_column(Enum(OrchestrationMode, name="medallion_orchestration_mode"), default=OrchestrationMode.legacy, nullable=False)
 
     # File Watcher extension — recipient for watch detection/auto-relaunch alerts
     # (services/watch_notify.py's notify_project_email), separate from Module 5's admin-gated
@@ -272,6 +288,14 @@ class MedallionDataset(Base):
     upstream_dataset_ids: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     tests: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Module 21 (+) — nullable : la création de dataset existante (étape 2 ne la touche pas
+    # encore à cette étape 1) ne les renseigne pas elle-même ; seul le backfill de migration les
+    # pose sur les datasets déjà existants. layer_id = couche-habillage (ProjectLayer) de même
+    # rôle que `layer` ci-dessus, tenue cohérente par le backfill ; flow_id = canvas enfant
+    # propriétaire (Flow scope=child).
+    layer_id: Mapped[int | None] = mapped_column(ForeignKey("project_layers.id"), nullable=True)
+    flow_id: Mapped[int | None] = mapped_column(ForeignKey("flows.id", ondelete="SET NULL"), nullable=True)
 
     # Module 19 §8 — see DatasetOrigin's own docstring.
     origin: Mapped[DatasetOrigin] = mapped_column(Enum(DatasetOrigin, name="medallion_dataset_origin"), default=DatasetOrigin.visual, nullable=False)

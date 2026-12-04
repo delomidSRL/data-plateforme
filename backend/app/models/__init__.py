@@ -7,6 +7,7 @@ from app.models.medallion import (
     MedallionDataset, MedallionLayer, LoadMode, Materialization, TestStatus, DatasetOrigin,
     MedallionRun, RunState,
     MedallionVersion,
+    OrchestrationMode,
 )
 from app.models.data_quality import (
     DataQualitySnapshot, DataQualityRule, DataQualityAlert, AlertType, AlertSeverity, AlertStatus,
@@ -35,6 +36,11 @@ from app.models.dbt_macro import DbtMacro
 from app.models.project_file import ProjectFile
 from app.models.project_file_audit import ProjectFileAudit, ProjectFileAuditAction
 from app.models.project_file_conflict import ConflictStatus, ConflictTrigger, ProjectFileConflict
+from app.models.flow import (
+    MedallionDomain, ProjectConnection, ProjectConnectionKind,
+    ProjectLayer, Flow, FlowScope, FlowNode, FlowNodeKind, FlowEdge, FlowEdgeCondition,
+    FlowParam, FlowParamType, FlowRun, FlowRunTrigger, FlowRunState, FlowNodeRun, FlowNodeRunState,
+)
 
 __all__ = [
     "User", "UserRole", "UserStatus",
@@ -45,6 +51,7 @@ __all__ = [
     "MedallionDataset", "MedallionLayer", "LoadMode", "Materialization", "TestStatus", "DatasetOrigin",
     "MedallionRun", "RunState",
     "MedallionVersion",
+    "OrchestrationMode",
     "DataQualitySnapshot", "DataQualityRule", "DataQualityAlert", "AlertType", "AlertSeverity", "AlertStatus",
     "NotificationChannel", "NotificationChannelType",
     "FileImport", "FileImportFormat", "FileImportWriteMode", "FileImportStatus", "ImportMode",
@@ -63,4 +70,7 @@ __all__ = [
     "ProjectFile",
     "ProjectFileAudit", "ProjectFileAuditAction",
     "ProjectFileConflict", "ConflictStatus", "ConflictTrigger",
+    "MedallionDomain", "ProjectConnection", "ProjectConnectionKind",
+    "ProjectLayer", "Flow", "FlowScope", "FlowNode", "FlowNodeKind", "FlowEdge", "FlowEdgeCondition",
+    "FlowParam", "FlowParamType", "FlowRun", "FlowRunTrigger", "FlowRunState", "FlowNodeRun", "FlowNodeRunState",
 ]
