@@ -147,3 +147,46 @@ export const runDev = (pid, select) => apiFetch(`${base}/${pid}/workspace/run-de
 const adminBase = "/api/medallion/admin";
 export const getAdminOverview = () => apiFetch(`${adminBase}/overview`);
 export const getAdminProjectDetail = (pid) => apiFetch(`${adminBase}/projects/${pid}`);
+
+// Module 21 étape 2/3 — flux modulaires (CRUD flux/nœuds/arêtes/paramètres).
+export const listFlows = (pid, { layer_id, scope } = {}) => {
+  const params = new URLSearchParams();
+  if (layer_id != null) params.set("layer_id", layer_id);
+  if (scope) params.set("scope", scope);
+  const qs = params.toString();
+  return apiFetch(`${base}/${pid}/flows${qs ? `?${qs}` : ""}`);
+};
+export const createFlow = (pid, payload) => apiFetch(`${base}/${pid}/flows`, { method: "POST", body: payload });
+// Pas de suffixe /graph malgré le libellé du spec — c'est la vraie route Étape 2.
+export const getFlowGraph = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}`);
+export const updateFlow = (pid, flowId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}`, { method: "PATCH", body: payload });
+export const deleteFlow = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}`, { method: "DELETE" });
+export const validateFlow = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}/validate`, { method: "POST" });
+export const duplicateFlow = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}/duplicate`, { method: "POST" });
+export const createFlowNode = (pid, flowId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/nodes`, { method: "POST", body: payload });
+export const updateFlowNode = (pid, flowId, nodeId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/nodes/${nodeId}`, { method: "PATCH", body: payload });
+export const deleteFlowNode = (pid, flowId, nodeId) => apiFetch(`${base}/${pid}/flows/${flowId}/nodes/${nodeId}`, { method: "DELETE" });
+export const detachFlowNode = (pid, flowId, nodeId) => apiFetch(`${base}/${pid}/flows/${flowId}/nodes/${nodeId}/detach`, { method: "POST" });
+export const createFlowEdge = (pid, flowId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/edges`, { method: "POST", body: payload });
+export const deleteFlowEdge = (pid, flowId, edgeId) => apiFetch(`${base}/${pid}/flows/${flowId}/edges/${edgeId}`, { method: "DELETE" });
+export const listFlowParams = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}/params`);
+export const createFlowParam = (pid, flowId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/params`, { method: "POST", body: payload });
+export const updateFlowParam = (pid, flowId, paramId, payload) => apiFetch(`${base}/${pid}/flows/${flowId}/params/${paramId}`, { method: "PATCH", body: payload });
+export const deleteFlowParam = (pid, flowId, paramId) => apiFetch(`${base}/${pid}/flows/${flowId}/params/${paramId}`, { method: "DELETE" });
+export const moveDatasetToCanvas = (pid, flowId, did, x = 0, y = 0) => apiFetch(`${base}/${pid}/flows/${flowId}/datasets/${did}/move?x=${x}&y=${y}`, { method: "POST" });
+
+// Module 21 étape 2/3 — couches projet (project_layers).
+export const listLayers = (pid) => apiFetch(`${base}/${pid}/layers`);
+export const createLayer = (pid, payload) => apiFetch(`${base}/${pid}/layers`, { method: "POST", body: payload });
+export const renameLayer = (pid, layerId, name) => apiFetch(`${base}/${pid}/layers/${layerId}`, { method: "PATCH", body: { name } });
+export const reorderLayers = (pid, layers) => apiFetch(`${base}/${pid}/layers/reorder`, { method: "PATCH", body: { layers } });
+export const retargetLayer = (pid, layerId, payload) => apiFetch(`${base}/${pid}/layers/${layerId}/target`, { method: "PATCH", body: payload });
+export const deleteLayer = (pid, layerId) => apiFetch(`${base}/${pid}/layers/${layerId}`, { method: "DELETE" });
+
+// Module 21 étape 2/3 — connexions projet (project_connections).
+export const listConnections = (pid) => apiFetch(`${base}/${pid}/connections`);
+export const createConnection = (pid, payload) => apiFetch(`${base}/${pid}/connections`, { method: "POST", body: payload });
+export const updateConnection = (pid, cid, payload) => apiFetch(`${base}/${pid}/connections/${cid}`, { method: "PATCH", body: payload });
+export const deleteConnection = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}`, { method: "DELETE" });
+export const testConnection = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}/test`, { method: "POST" });
+export const getConnectionProdMapping = (pid, cid) => apiFetch(`${base}/${pid}/connections/${cid}/prod-mapping`);

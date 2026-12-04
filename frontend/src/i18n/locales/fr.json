@@ -918,7 +918,8 @@
         "dashboard": "Tableau de bord"
       }
     },
-    "canvas": "Canvas",
+    "canvas": "Lignée complète",
+    "flowsView": "Flux",
     "canvasResetLayout": "Réinitialiser la disposition",
     "run": {
       "button": "Exécuter depuis le début jusqu'à ce nœud",
@@ -966,6 +967,67 @@
       "renameApply": "Appliquer et réessayer",
       "renameApplying": "Application…",
       "renameFailed": "Impossible d'appliquer ce renommage."
+    },
+    "flowWorkspace": {
+      "explorer": {
+        "title": "Explorateur",
+        "collapse": "Réduire le panneau",
+        "expand": "Déplier le panneau",
+        "connections": "Connexions",
+        "layers": "Couches"
+      },
+      "node": {
+        "flowKind": "Flux",
+        "projectKind": "Projet",
+        "ghost": "fantôme",
+        "lastRunUnavailable": "—",
+        "taskCount": "{{count}} tâche(s)",
+        "reorganize": "Réorganiser"
+      },
+      "dnd": {
+        "dropHint": "Déposer pour ajouter ce flux ici"
+      },
+      "palette": {
+        "title": "Rechercher",
+        "placeholder": "Rechercher un flux ou un dataset…",
+        "empty": "Aucun résultat.",
+        "scope": {
+          "project_master": "Master Flow (projet)",
+          "layer_master": "Master Flow (couche)",
+          "child": "Canvas",
+          "domain": "Domaine"
+        }
+      },
+      "contextMenu": {
+        "openNewTab": "Ouvrir dans un nouvel onglet",
+        "rename": "Renommer",
+        "duplicate": "Dupliquer",
+        "delete": "Supprimer",
+        "newCanvas": "Nouveau canvas",
+        "duplicated": "Flux dupliqué."
+      },
+      "newCanvasModal": {
+        "title": "Nouveau canvas — {{layer}}",
+        "nameLabel": "Nom du canvas",
+        "namePlaceholder": "ex. Chargement bronze",
+        "create": "Créer",
+        "failed": "Impossible de créer ce canvas.",
+        "created": "Canvas créé."
+      },
+      "renameModal": {
+        "title": "Renommer le flux",
+        "nameLabel": "Nom",
+        "failed": "Impossible de renommer ce flux.",
+        "renamed": "Flux renommé."
+      },
+      "deleteModal": {
+        "title": "Supprimer « {{name}} »",
+        "warning": "Cette action est définitive. Si ce flux est référencé par d'autres flux, la suppression sera refusée tant qu'il ne sera pas retiré de ces flux.",
+        "confirm": "Supprimer",
+        "deleting": "Suppression…",
+        "failed": "Impossible de supprimer ce flux.",
+        "deleted": "Flux supprimé."
+      }
     },
     "preflight": {
       "title": "Avant de lancer",

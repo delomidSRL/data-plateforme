@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import * as medallionApi from "../../api/medallion.js";
 import * as sourcesApi from "../../api/sources.js";
@@ -33,12 +33,17 @@ import SchemaValidationModal from "../imports/SchemaValidationModal.jsx";
 import BulkImportWizard from "./BulkImportWizard.jsx";
 import RunPreflightModal from "./RunPreflightModal.jsx";
 import FlowCopyConfirmModal from "./FlowCopyConfirmModal.jsx";
+import FlowWorkspace from "./flowWorkspace/FlowWorkspace.jsx";
 
 const STATUS_TONE = { draft: "neutral", built: "accent", deployed: "accent", paused: "neutral", error: "neutral" };
 
 export default function ProjectDetail({ readOnly = false }) {
   const { t } = useTranslation();
-  const { id } = useParams();
+  const { id, flowId: deepLinkFlowId } = useParams();
+  // Module 21 étape 3 — ?node= pilote le centrage du canvas dans FlowWorkspace (lien profond,
+  // palette Ctrl+K à venir) ; 2e usage de useSearchParams dans toute l'app, 1er pour de l'état UI.
+  const [searchParams] = useSearchParams();
+  const deepLinkNodeId = searchParams.get("node");
   const navigate = useNavigate();
   const showToast = useToast();
 
@@ -56,7 +61,9 @@ export default function ProjectDetail({ readOnly = false }) {
   const [dashboards, setDashboards] = useState([]); // Module 12 — "Dashboard" badges on gold nodes
   const [loading, setLoading] = useState(true);
 
-  const [view, setView] = useState("canvas");
+  // Module 21 étape 3, décision 10 — "flows" (FlowWorkspace) remplace le canvas comme vue par
+  // défaut ; "canvas" (LineageCanvas) devient la vue secondaire "Lignée complète".
+  const [view, setView] = useState("flows");
   const [tab, setTab] = useState("pipeline");
   const [panel, setPanel] = useState(null); // { dataset } | { defaultLayer } | null
   const [codeInitialDatasetId, setCodeInitialDatasetId] = useState(null); // Module 19 — "Voir le code" from a node
@@ -761,15 +768,21 @@ export default function ProjectDetail({ readOnly = false }) {
             <Button variant="ghost" className="inline" disabled={exporting} onClick={handleExportProject}>
               {Icon.download()} {exporting ? t("medallion.exportProject.exporting") : t("medallion.exportProject.button")}
             </Button>
-            <Button
-              variant="ghost" className="inline"
-              onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
-            >
-              {Icon.play()} {selectionMode ? t("medallion.run.selectionCancel") : t("medallion.run.selectionStart")}
-            </Button>
-            <Button variant="ghost" className="inline" onClick={() => (flowPickMode ? exitFlowPickMode() : setFlowPickMode(true))}>
-              {Icon.flow()} {flowPickMode ? t("medallion.flowCopy.pickCancel") : t("medallion.flowCopy.pickStart")}
-            </Button>
+            {/* Module 21 étape 3 — ces deux modes pilotent des cases à cocher sur les nœuds dataset de
+                LineageCanvas/ThreeColumnView, absentes de FlowCanvas ; masqués sur la vue "flows". */}
+            {view !== "flows" && (
+              <>
+                <Button
+                  variant="ghost" className="inline"
+                  onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
+                >
+                  {Icon.play()} {selectionMode ? t("medallion.run.selectionCancel") : t("medallion.run.selectionStart")}
+                </Button>
+                <Button variant="ghost" className="inline" onClick={() => (flowPickMode ? exitFlowPickMode() : setFlowPickMode(true))}>
+                  {Icon.flow()} {flowPickMode ? t("medallion.flowCopy.pickCancel") : t("medallion.flowCopy.pickStart")}
+                </Button>
+              </>
+            )}
           </>
         )}
 
@@ -845,6 +858,7 @@ export default function ProjectDetail({ readOnly = false }) {
       {tab === "pipeline" && (
         <>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginBottom: 10 }}>
+            <button className="btn-ghost" style={{ padding: "6px 10px", opacity: view === "flows" ? 1 : 0.6 }} onClick={() => setView("flows")}>{Icon.flow()} {t("medallion.flowsView")}</button>
             <button className="btn-ghost" style={{ padding: "6px 10px", opacity: view === "canvas" ? 1 : 0.6 }} onClick={() => setView("canvas")}>{Icon.share()} {t("medallion.canvas")}</button>
             <button className="btn-ghost" style={{ padding: "6px 10px", opacity: view === "columns" ? 1 : 0.6 }} onClick={() => setView("columns")}>{Icon.columns()} {t("medallion.threeColumns")}</button>
           </div>
@@ -871,7 +885,13 @@ export default function ProjectDetail({ readOnly = false }) {
             </div>
           )}
 
-          {view === "canvas" ? (
+          {view === "flows" ? (
+            <FlowWorkspace
+              project={project} datasets={datasets} readOnly={readOnly}
+              initialFlowId={deepLinkFlowId ? Number(deepLinkFlowId) : undefined}
+              initialNodeId={deepLinkNodeId ? Number(deepLinkNodeId) : undefined}
+            />
+          ) : view === "canvas" ? (
             <LineageCanvas
               nodes={lineage.nodes} edges={lineage.edges} selectedId={selectedDataset?.id} onSelect={handleSelectNode}
               projectId={project.id} onOpenStructuration={openStructuration}

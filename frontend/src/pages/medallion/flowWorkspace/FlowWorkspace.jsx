@@ -1,0 +1,464 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import * as medallionApi from "../../../api/medallion.js";
+import { useToast } from "../../../context/ToastContext.jsx";
+import { Icon } from "../../../components/icons.jsx";
+import useFlowWorkspaceShortcuts from "../../../hooks/useFlowWorkspaceShortcuts.js";
+import Explorer from "./Explorer.jsx";
+import CanvasTabBar from "./CanvasTabBar.jsx";
+import Breadcrumb from "./Breadcrumb.jsx";
+import FlowCanvas from "./FlowCanvas.jsx";
+import CommandPalette from "./CommandPalette.jsx";
+import NewCanvasModal from "./NewCanvasModal.jsx";
+import RenameFlowModal from "./RenameFlowModal.jsx";
+import DeleteFlowModal from "./DeleteFlowModal.jsx";
+
+// Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
+// décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
+// (Map flowId→FlowGraphOut, chargement à la demande — décision 6), les onglets façon IDE avec
+// historique de drill-down par onglet en mémoire (décision 14) et persistance localStorage de
+// la LISTE des onglets + l'onglet actif seulement (décision 3 — le viewport, décision 2, et
+// l'historique de drill-down restent en mémoire, perdus au rechargement, ce qui est voulu).
+export default function FlowWorkspace({ project, datasets = [], readOnly = false, initialFlowId, initialNodeId }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const showToast = useToast();
+  const storageKey = `medallion.flowWorkspace.tabs.${project.id}`;
+  const [contextMenu, setContextMenu] = useState(null);
+  const [activeModal, setActiveModal] = useState(null);
+  // Erreur inline près du canvas (décision 8) — réutilisée pour tout échec de mutation ponctuelle
+  // sans modale dédiée (glisser-déposer, "Dupliquer").
+  const [actionError, setActionError] = useState(null);
+  // Module 21 étape 3, étape de construction 8 — routage profond. Base selon la variante admin
+  // en lecture seule (même pattern que readOnly aujourd'hui, décision 15 du plan).
+  const basePath = readOnly ? `/medallion/overview/${project.id}` : `/medallion/${project.id}`;
+  const [centeredNodeId, setCenteredNodeId] = useState(initialNodeId ?? null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const appliedDeepLinkRef = useRef(false);
+
+  const [flows, setFlows] = useState([]);
+  const [layers, setLayers] = useState([]);
+  const [connections, setConnections] = useState([]);
+  const [loadError, setLoadError] = useState(null);
+
+  const [tabs, setTabs] = useState([]);
+  const [activeTabIndex, setActiveTabIndex] = useState(0);
+  const initializedTabsRef = useRef(false);
+  const nextTabIdRef = useRef(0);
+
+  const [graphCache, setGraphCache] = useState(() => new Map());
+  const [graphErrors, setGraphErrors] = useState(() => new Map());
+  const pendingFetchesRef = useRef(new Set());
+  // Décision 2 — en mémoire seulement, par flowId (pas par onglet) : deux onglets sur le même
+  // flux partagent le dernier viewport connu, exactement comme nommé dans le plan.
+  const viewportByFlowIdRef = useRef(new Map());
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [flowsList, layersList, connectionsList] = await Promise.all([
+          medallionApi.listFlows(project.id), medallionApi.listLayers(project.id), medallionApi.listConnections(project.id),
+        ]);
+        if (!cancelled) { setFlows(flowsList); setLayers(layersList); setConnections(connectionsList); }
+      } catch (err) {
+        if (!cancelled) setLoadError(err.message);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [project.id]);
+
+  // Initialise les onglets une fois les flux chargés — restauration localStorage défensive :
+  // une valeur corrompue, absente, ou référençant des flux supprimés depuis ne doit jamais
+  // faire planter la page, juste retomber sur le Master Flow projet.
+  useEffect(() => {
+    if (initializedTabsRef.current || flows.length === 0) return;
+    initializedTabsRef.current = true;
+    const validIds = new Set(flows.map((f) => f.id));
+    let restored = null;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.tabIds)) {
+          const kept = parsed.tabIds.filter((id) => validIds.has(id));
+          if (kept.length > 0) restored = { tabIds: kept, activeIndex: parsed.activeIndex };
+        }
+      }
+    } catch { /* corrompu — on retombe sur le défaut ci-dessous */ }
+
+    const projectMasterId = flows.find((f) => f.scope === "project_master")?.id;
+    const tabIds = restored?.tabIds ?? (projectMasterId != null ? [projectMasterId] : []);
+    nextTabIdRef.current = tabIds.length;
+    setTabs(tabIds.map((flowId, i) => ({ id: i, history: [flowId], historyIndex: 0 })));
+    const rawActive = restored?.activeIndex;
+    const safeActive = typeof rawActive === "number" && rawActive >= 0 && rawActive < tabIds.length ? rawActive : 0;
+    setActiveTabIndex(safeActive);
+  }, [flows, storageKey]);
+
+  useEffect(() => {
+    if (!initializedTabsRef.current || tabs.length === 0) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ tabIds: tabs.map((t) => t.history[t.historyIndex]), activeIndex: activeTabIndex }));
+    } catch { /* stockage indisponible — non bloquant, les onglets ne survivront pas au rechargement */ }
+  }, [tabs, activeTabIndex, storageKey]);
+
+  const ensureGraphLoaded = (flowId) => {
+    if (flowId == null || graphCache.has(flowId) || pendingFetchesRef.current.has(flowId)) return;
+    pendingFetchesRef.current.add(flowId);
+    medallionApi.getFlowGraph(project.id, flowId)
+      .then((graph) => {
+        setGraphCache((prev) => {
+          const next = new Map(prev);
+          next.set(flowId, graph);
+          return next;
+        });
+        setGraphErrors((prev) => {
+          if (!prev.has(flowId)) return prev;
+          const next = new Map(prev);
+          next.delete(flowId);
+          return next;
+        });
+      })
+      // Un nœud FLOW replié dont le flux référencé échoue reste juste "…" (best-effort) — mais si
+      // c'est LE flux actif de l'onglet qui échoue (ex. lien profond obsolète vers un flux
+      // supprimé), on le signale au lieu de laisser un spinner infini (voir le rendu plus bas).
+      .catch((err) => {
+        setGraphErrors((prev) => {
+          const next = new Map(prev);
+          next.set(flowId, err.message);
+          return next;
+        });
+      })
+      .finally(() => { pendingFetchesRef.current.delete(flowId); });
+  };
+
+  const activeTab = tabs[activeTabIndex] ?? null;
+  const activeFlowId = activeTab ? activeTab.history[activeTab.historyIndex] : null;
+
+  useEffect(() => {
+    if (activeFlowId != null) ensureGraphLoaded(activeFlowId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFlowId]);
+
+  // Applique le lien profond (/flows/:flowId, ?node=) une seule fois, par-dessus les onglets
+  // déjà restaurés depuis localStorage : réutilise un onglet existant sur ce flux s'il y en a
+  // un, sinon en ouvre un nouveau — ne remplace jamais l'ensemble des onglets ouverts.
+  useEffect(() => {
+    if (appliedDeepLinkRef.current || !initializedTabsRef.current || tabs.length === 0) return;
+    appliedDeepLinkRef.current = true;
+    if (initialFlowId == null) return;
+    const existingIndex = tabs.findIndex((tab) => tab.history[tab.historyIndex] === initialFlowId);
+    if (existingIndex !== -1) setActiveTabIndex(existingIndex);
+    else openNewTab(initialFlowId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs]);
+
+  // Décision 4 — seul l'onglet actif est reflété dans l'URL (replace, jamais push : pas une
+  // entrée d'historique navigateur par pan/tab-switch, Alt+←/→ gère déjà la navigation interne).
+  useEffect(() => {
+    if (activeFlowId == null) return;
+    const qs = centeredNodeId != null ? `?node=${centeredNodeId}` : "";
+    navigate(`${basePath}/flows/${activeFlowId}${qs}`, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFlowId, centeredNodeId]);
+
+  // Navigation unifiée (clic Explorer, fil d'Ariane, drill-down même onglet) : si le flux cible
+  // est déjà un ancêtre dans l'historique de cet onglet, on y revient simplement (comme un
+  // retour arrière) ; sinon on tronque le "redo" au-delà du curseur actuel et on empile.
+  const navigateTo = (tabIndex, flowId) => {
+    setTabs((prev) => prev.map((tab, i) => {
+      if (i !== tabIndex) return tab;
+      const existingIdx = tab.history.lastIndexOf(flowId);
+      if (existingIdx !== -1 && existingIdx <= tab.historyIndex) return { ...tab, historyIndex: existingIdx };
+      const truncated = tab.history.slice(0, tab.historyIndex + 1);
+      return { ...tab, history: [...truncated, flowId], historyIndex: truncated.length };
+    }));
+  };
+
+  const openNewTab = (flowId) => {
+    const id = nextTabIdRef.current++;
+    setTabs((prev) => {
+      const next = [...prev, { id, history: [flowId], historyIndex: 0 }];
+      setActiveTabIndex(next.length - 1);
+      return next;
+    });
+  };
+
+  // Palette Ctrl+K sur un résultat dataset — un dataset n'a pas de pointeur direct vers son
+  // canvas (c'est le FlowNode qui porte ce lien), donc on parcourt les canvas enfants du projet
+  // à la demande (pas d'index construit par avance) jusqu'à trouver le nœud qui le référence.
+  const resolveAndOpenDataset = async (datasetId, { newTab = false } = {}) => {
+    const childFlows = flows.filter((f) => f.scope === "child");
+    for (const childFlow of childFlows) {
+      let graph = graphCache.get(childFlow.id);
+      if (!graph) {
+        try {
+          graph = await medallionApi.getFlowGraph(project.id, childFlow.id);
+          setGraphCache((prev) => {
+            const next = new Map(prev);
+            next.set(childFlow.id, graph);
+            return next;
+          });
+        } catch {
+          continue; // un canvas illisible ne doit pas bloquer la recherche des autres
+        }
+      }
+      const node = graph.nodes.find((n) => n.kind === "DATASET" && n.dataset_id === datasetId);
+      if (node) {
+        if (newTab) openNewTab(childFlow.id); else navigateTo(activeTabIndex, childFlow.id);
+        setCenteredNodeId(node.id);
+        return;
+      }
+    }
+  };
+
+  // Glisser-déposer Explorateur → canvas (étape de construction 10, décision 8) — n'altère que
+  // le flux ACTIF (FlowCanvas ne permet le drop que si son scope est project_master/layer_master,
+  // voir FlowCanvas.jsx), jamais le flux glissé lui-même.
+  const handleDropFlowNode = async (refFlowId, x, y) => {
+    if (activeFlowId == null) return;
+    setActionError(null);
+    try {
+      await medallionApi.createFlowNode(project.id, activeFlowId, { kind: "FLOW", ref_flow_id: refFlowId, x, y });
+      const graph = await medallionApi.getFlowGraph(project.id, activeFlowId);
+      setGraphCache((prev) => {
+        const next = new Map(prev);
+        next.set(activeFlowId, graph);
+        return next;
+      });
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleDuplicateFlow = async (flowId) => {
+    setContextMenu(null);
+    setActionError(null);
+    try {
+      const dup = await medallionApi.duplicateFlow(project.id, flowId);
+      setFlows((prev) => [...prev, dup]);
+      showToast(t("medallion.flowWorkspace.contextMenu.duplicated"));
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleFlowCreated = (flow) => {
+    setFlows((prev) => [...prev, flow]);
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.newCanvasModal.created"));
+  };
+
+  const handleFlowRenamed = (flow) => {
+    setFlows((prev) => prev.map((f) => (f.id === flow.id ? flow : f)));
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.renameModal.renamed"));
+  };
+
+  const handleFlowDeleted = (deletedId) => {
+    setFlows((prev) => prev.filter((f) => f.id !== deletedId));
+    setGraphCache((prev) => {
+      if (!prev.has(deletedId)) return prev;
+      const next = new Map(prev);
+      next.delete(deletedId);
+      return next;
+    });
+    setTabs((prev) => prev.map((tab) => {
+      const idx = tab.history.lastIndexOf(deletedId);
+      if (idx === -1 || idx !== tab.historyIndex) return tab;
+      if (tab.historyIndex > 0) return { ...tab, historyIndex: tab.historyIndex - 1 };
+      return { ...tab, history: projectMasterId != null ? [projectMasterId] : [], historyIndex: 0 };
+    }));
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.deleteModal.deleted"));
+  };
+
+  // Drag-reorder (étape de construction 7) — l'onglet actif suit son contenu, pas sa position.
+  const reorderTabs = (fromIndex, toIndex) => {
+    setTabs((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+    setActiveTabIndex((prevActive) => {
+      if (prevActive === fromIndex) return toIndex;
+      if (fromIndex < prevActive && toIndex >= prevActive) return prevActive - 1;
+      if (fromIndex > prevActive && toIndex <= prevActive) return prevActive + 1;
+      return prevActive;
+    });
+  };
+
+  const closeTab = (index) => {
+    setTabs((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((_, i) => i !== index);
+      setActiveTabIndex((prevActive) => {
+        if (index < prevActive) return prevActive - 1;
+        if (index === prevActive) return Math.min(prevActive, next.length - 1);
+        return prevActive;
+      });
+      return next;
+    });
+  };
+
+  const flowById = useMemo(() => new Map(flows.map((f) => [f.id, f])), [flows]);
+  const layerById = useMemo(() => new Map(layers.map((l) => [l.id, l])), [layers]);
+  const projectMasterId = useMemo(() => flows.find((f) => f.scope === "project_master")?.id ?? null, [flows]);
+
+  const breadcrumbSegments = useMemo(() => {
+    if (!activeTab) return [];
+    const rootFlow = flowById.get(activeTab.history[0]);
+    const segments = [{
+      key: "project", label: project.name,
+      onClick: projectMasterId != null ? () => navigateTo(activeTabIndex, projectMasterId) : undefined,
+    }];
+    if (rootFlow?.layer_id != null) {
+      const layer = layerById.get(rootFlow.layer_id);
+      if (layer) {
+        const layerMaster = flows.find((f) => f.scope === "layer_master" && f.layer_id === layer.id);
+        segments.push({
+          key: `layer-${layer.id}`, label: layer.name,
+          onClick: layerMaster ? () => navigateTo(activeTabIndex, layerMaster.id) : undefined,
+        });
+      }
+    }
+    for (let i = 0; i <= activeTab.historyIndex; i++) {
+      const fid = activeTab.history[i];
+      const flow = flowById.get(fid);
+      segments.push({
+        key: `hist-${i}-${fid}`, label: flow?.name || `#${fid}`,
+        onClick: i < activeTab.historyIndex ? () => navigateTo(activeTabIndex, fid) : undefined,
+      });
+    }
+    return segments;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeTabIndex, flowById, layerById, flows, project.name, projectMasterId]);
+
+  const activeGraph = activeFlowId != null ? graphCache.get(activeFlowId) : null;
+
+  useFlowWorkspaceShortcuts({
+    enabled: !!activeTab,
+    onBack: () => setTabs((prev) => prev.map((tab, i) => (i !== activeTabIndex || tab.historyIndex <= 0) ? tab : { ...tab, historyIndex: tab.historyIndex - 1 })),
+    onForward: () => setTabs((prev) => prev.map((tab, i) => (i !== activeTabIndex || tab.historyIndex >= tab.history.length - 1) ? tab : { ...tab, historyIndex: tab.historyIndex + 1 })),
+    onOpenPalette: () => setPaletteOpen(true),
+  });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }} onClick={() => setContextMenu(null)}>
+      {loadError && <div className="error-banner">{loadError}</div>}
+      {tabs.length > 0 && (
+        <CanvasTabBar tabs={tabs} activeIndex={activeTabIndex} flowById={flowById} onActivate={setActiveTabIndex} onClose={closeTab} onReorder={reorderTabs} />
+      )}
+      <Breadcrumb segments={breadcrumbSegments} />
+      {actionError && (
+        <div className="error-banner">
+          {Icon.warn()}<span>{actionError}</span>
+          <button type="button" className="btn-icon" style={{ marginLeft: "auto" }} onClick={() => setActionError(null)}>{Icon.x({ width: 12, height: 12 })}</button>
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 12 }}>
+        {!readOnly && (
+          <Explorer
+            layers={layers} flows={flows} connections={connections} activeFlowId={activeFlowId}
+            onSelectFlow={(flowId, opts) => (opts?.newTab ? openNewTab(flowId) : navigateTo(activeTabIndex, flowId))}
+            onContextMenu={(e, target) => setContextMenu({ x: e.clientX, y: e.clientY, target })}
+          />
+        )}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {!activeGraph ? (
+            graphErrors.has(activeFlowId) ? (
+              <div className="error-banner">{graphErrors.get(activeFlowId)}</div>
+            ) : (
+              <div style={{ padding: 24, color: "var(--text-muted)" }}>{t("common.loading")}</div>
+            )
+          ) : (
+            <FlowCanvas
+              key={activeFlowId}
+              flow={activeGraph.flow} nodes={activeGraph.nodes} edges={activeGraph.edges}
+              datasets={datasets} flows={flows} layers={layers}
+              graphCache={graphCache} ensureGraphLoaded={ensureGraphLoaded}
+              onDoubleClickFlowNode={(refFlowId, { newTab } = {}) => (newTab ? openNewTab(refFlowId) : navigateTo(activeTabIndex, refFlowId))}
+              onDropFlowNode={readOnly ? undefined : handleDropFlowNode}
+              defaultViewport={viewportByFlowIdRef.current.get(activeFlowId)}
+              onMoveEnd={(viewport) => { viewportByFlowIdRef.current.set(activeFlowId, viewport); }}
+              centerNodeId={centeredNodeId} onCenterDone={() => setCenteredNodeId(null)}
+              readOnly={readOnly}
+            />
+          )}
+        </div>
+      </div>
+      {paletteOpen && (
+        <CommandPalette
+          open={paletteOpen} onClose={() => setPaletteOpen(false)} flows={flows} datasets={datasets}
+          onSelectFlow={(flowId, opts) => (opts?.newTab ? openNewTab(flowId) : navigateTo(activeTabIndex, flowId))}
+          onSelectDataset={resolveAndOpenDataset}
+        />
+      )}
+
+      {contextMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed", top: contextMenu.y, left: contextMenu.x, zIndex: 200,
+            background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8,
+            boxShadow: "0 12px 30px -10px rgba(21,27,33,.3)", padding: 4, minWidth: 190,
+          }}
+        >
+          {contextMenu.target.kind === "flow" && (
+            <>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { openNewTab(contextMenu.target.flowId); setContextMenu(null); }}
+              >
+                {Icon.externalLink()} {t("medallion.flowWorkspace.contextMenu.openNewTab")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "rename", flow: flowById.get(contextMenu.target.flowId) }); setContextMenu(null); }}
+              >
+                {Icon.edit()} {t("medallion.flowWorkspace.contextMenu.rename")}
+              </button>
+              {contextMenu.target.scope === "child" && (
+                <>
+                  <button
+                    type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                    onClick={() => handleDuplicateFlow(contextMenu.target.flowId)}
+                  >
+                    {Icon.flow()} {t("medallion.flowWorkspace.contextMenu.duplicate")}
+                  </button>
+                  <button
+                    type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", color: "var(--danger)" }}
+                    onClick={() => { setActiveModal({ type: "delete", flow: flowById.get(contextMenu.target.flowId) }); setContextMenu(null); }}
+                  >
+                    {Icon.trash()} {t("medallion.flowWorkspace.contextMenu.delete")}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {contextMenu.target.kind === "layer" && (
+            <button
+              type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+              onClick={() => { setActiveModal({ type: "newCanvas", layer: layerById.get(contextMenu.target.layerId) }); setContextMenu(null); }}
+            >
+              {Icon.plus()} {t("medallion.flowWorkspace.contextMenu.newCanvas")}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeModal?.type === "newCanvas" && (
+        <NewCanvasModal projectId={project.id} layer={activeModal.layer} onClose={() => setActiveModal(null)} onCreated={handleFlowCreated} />
+      )}
+      {activeModal?.type === "rename" && (
+        <RenameFlowModal projectId={project.id} flow={activeModal.flow} onClose={() => setActiveModal(null)} onRenamed={handleFlowRenamed} />
+      )}
+      {activeModal?.type === "delete" && (
+        <DeleteFlowModal projectId={project.id} flow={activeModal.flow} flowById={flowById} onClose={() => setActiveModal(null)} onDeleted={handleFlowDeleted} />
+      )}
+    </div>
+  );
+}

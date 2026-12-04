@@ -45,9 +45,12 @@ export default function App() {
                 <Route path="/imports" element={<ImportsList />} />
                 <Route path="/medallion" element={<ProjectsList />} />
                 <Route path="/medallion/:id" element={<ProjectDetail />} />
+                {/* Module 21 étape 3 — lien profond vers un canvas de flux précis (FlowWorkspace lit flowId/?node= en plus de id). */}
+                <Route path="/medallion/:id/flows/:flowId" element={<ProjectDetail />} />
                 <Route element={<RequireAdmin />}>
                   <Route path="/medallion/overview" element={<AdminOverview />} />
                   <Route path="/medallion/overview/:id" element={<ProjectDetail readOnly />} />
+                  <Route path="/medallion/overview/:id/flows/:flowId" element={<ProjectDetail readOnly />} />
                   <Route path="/settings/users" element={<Users />} />
                   <Route path="/settings/ml-templates" element={<MLTemplates />} />
                   <Route path="/settings/dbt-macros" element={<DbtMacros />} />

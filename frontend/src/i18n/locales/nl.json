@@ -918,7 +918,8 @@
         "dashboard": "Dashboard"
       }
     },
-    "canvas": "Canvas",
+    "canvas": "Volledige lineage",
+    "flowsView": "Flows",
     "canvasResetLayout": "Lay-out resetten",
     "run": {
       "button": "Uitvoeren vanaf het begin tot aan dit knooppunt",
@@ -966,6 +967,67 @@
       "renameApply": "Toepassen en opnieuw proberen",
       "renameApplying": "Toepassen…",
       "renameFailed": "Kan deze naamswijziging niet toepassen."
+    },
+    "flowWorkspace": {
+      "explorer": {
+        "title": "Verkenner",
+        "collapse": "Paneel inklappen",
+        "expand": "Paneel uitklappen",
+        "connections": "Verbindingen",
+        "layers": "Lagen"
+      },
+      "node": {
+        "flowKind": "Flow",
+        "projectKind": "Project",
+        "ghost": "ghost",
+        "lastRunUnavailable": "—",
+        "taskCount": "{{count}} taak/taken",
+        "reorganize": "Herschikken"
+      },
+      "dnd": {
+        "dropHint": "Sleep hierheen om deze flow toe te voegen"
+      },
+      "palette": {
+        "title": "Zoeken",
+        "placeholder": "Zoek een flow of een dataset…",
+        "empty": "Geen resultaten.",
+        "scope": {
+          "project_master": "Master Flow (project)",
+          "layer_master": "Master Flow (laag)",
+          "child": "Canvas",
+          "domain": "Domein"
+        }
+      },
+      "contextMenu": {
+        "openNewTab": "Openen in nieuw tabblad",
+        "rename": "Hernoemen",
+        "duplicate": "Dupliceren",
+        "delete": "Verwijderen",
+        "newCanvas": "Nieuw canvas",
+        "duplicated": "Flow gedupliceerd."
+      },
+      "newCanvasModal": {
+        "title": "Nieuw canvas — {{layer}}",
+        "nameLabel": "Canvasnaam",
+        "namePlaceholder": "bv. Bronze laden",
+        "create": "Aanmaken",
+        "failed": "Kan dit canvas niet aanmaken.",
+        "created": "Canvas aangemaakt."
+      },
+      "renameModal": {
+        "title": "Flow hernoemen",
+        "nameLabel": "Naam",
+        "failed": "Kan deze flow niet hernoemen.",
+        "renamed": "Flow hernoemd."
+      },
+      "deleteModal": {
+        "title": "\"{{name}}\" verwijderen",
+        "warning": "Deze actie is definitief. Als deze flow door andere flows wordt gerefereerd, wordt verwijderen geweigerd totdat hij daar is verwijderd.",
+        "confirm": "Verwijderen",
+        "deleting": "Verwijderen…",
+        "failed": "Kan deze flow niet verwijderen.",
+        "deleted": "Flow verwijderd."
+      }
     },
     "preflight": {
       "title": "Voor het starten",

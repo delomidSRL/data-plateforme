@@ -918,7 +918,8 @@
         "dashboard": "Dashboard"
       }
     },
-    "canvas": "Canvas",
+    "canvas": "Full lineage",
+    "flowsView": "Flows",
     "canvasResetLayout": "Reset layout",
     "run": {
       "button": "Run from the start through this node",
@@ -966,6 +967,67 @@
       "renameApply": "Apply and retry",
       "renameApplying": "Applying…",
       "renameFailed": "Could not apply this rename."
+    },
+    "flowWorkspace": {
+      "explorer": {
+        "title": "Explorer",
+        "collapse": "Collapse panel",
+        "expand": "Expand panel",
+        "connections": "Connections",
+        "layers": "Layers"
+      },
+      "node": {
+        "flowKind": "Flow",
+        "projectKind": "Project",
+        "ghost": "ghost",
+        "lastRunUnavailable": "—",
+        "taskCount": "{{count}} task(s)",
+        "reorganize": "Reorganize"
+      },
+      "dnd": {
+        "dropHint": "Drop to add this flow here"
+      },
+      "palette": {
+        "title": "Search",
+        "placeholder": "Search a flow or a dataset…",
+        "empty": "No results.",
+        "scope": {
+          "project_master": "Master Flow (project)",
+          "layer_master": "Master Flow (layer)",
+          "child": "Canvas",
+          "domain": "Domain"
+        }
+      },
+      "contextMenu": {
+        "openNewTab": "Open in a new tab",
+        "rename": "Rename",
+        "duplicate": "Duplicate",
+        "delete": "Delete",
+        "newCanvas": "New canvas",
+        "duplicated": "Flow duplicated."
+      },
+      "newCanvasModal": {
+        "title": "New canvas — {{layer}}",
+        "nameLabel": "Canvas name",
+        "namePlaceholder": "e.g. Bronze load",
+        "create": "Create",
+        "failed": "Could not create this canvas.",
+        "created": "Canvas created."
+      },
+      "renameModal": {
+        "title": "Rename flow",
+        "nameLabel": "Name",
+        "failed": "Could not rename this flow.",
+        "renamed": "Flow renamed."
+      },
+      "deleteModal": {
+        "title": "Delete \"{{name}}\"",
+        "warning": "This action is permanent. If this flow is referenced by other flows, deletion will be refused until it is removed from them.",
+        "confirm": "Delete",
+        "deleting": "Deleting…",
+        "failed": "Could not delete this flow.",
+        "deleted": "Flow deleted."
+      }
     },
     "preflight": {
       "title": "Before launching",

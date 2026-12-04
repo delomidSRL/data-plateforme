@@ -5,8 +5,8 @@ import "@xyflow/react/dist/style.css";
 import dagre from "dagre";
 import { StatusDot } from "../../components/ui/Badge.jsx";
 import { RunButton, RunErrorBanner, RUN_STATUS_COLOR } from "./RunButton.jsx";
+import { LAYER_COLOR } from "./layerColors.js";
 
-const LAYER_COLOR = { bronze: "#a9702f", silver: "#5b7a94", gold: "#c98a1c" };
 const TEST_COLOR = { passed: "#2f9e6e", failed: "#c53d3d", none: "#c7cdd3" };
 const SOURCE_TYPE_LABEL = { postgresql: "PostgreSQL", mysql: "MySQL", oracle: "Oracle", minio: "MinIO" };
 // Module 18 §7 UX — deliberately reduced (for now) to just the two stages the guided "+"

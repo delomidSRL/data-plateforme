@@ -1,0 +1,220 @@
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, Panel, Handle, Position } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { LAYER_COLOR } from "../layerColors.js";
+import { layoutFlowGraph } from "./dagreLayout.js";
+import FlowNodeWidget from "./FlowNodeWidget.jsx";
+
+// Module 21 étape 3 — canvas générique pour UN flux (nœuds DATASET/FLOW/PROJECT), par-dessus
+// @xyflow/react + dagre, les mêmes libs que LineageCanvas.jsx (qui reste, lui, la vue « Lignée
+// complète » dataset-par-dataset — ce fichier ne le modifie jamais). Layout dagre calculé une
+// seule fois par graphe chargé (pas à chaque rendu, contrairement à LineageCanvas) : les
+// positions manuelles (drag) et le layout dagre sont deux sources séparées, fusionnées
+// seulement à l'affichage — "Réorganiser" se contente de vider les overrides.
+const NODE_WIDTH = 220;
+const NODE_HEIGHT = 92;
+
+function DatasetNode({ data, selected }) {
+  return (
+    <div
+      className="card"
+      style={{
+        padding: "10px 14px", minWidth: 190, borderLeft: `3px solid ${data.layerColor || "var(--border)"}`,
+        boxShadow: selected ? "0 0 0 2px var(--ember)" : "0 1px 3px rgba(0,0,0,.08)",
+      }}
+    >
+      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".06em", color: "var(--text-muted)", fontFamily: "var(--font-m)" }}>{data.layer}</div>
+        {data.ghost && <span className="badge" style={{ fontSize: 9.5, padding: "1px 6px" }}>{data.ghostLabel}</span>}
+      </div>
+      <div style={{ fontWeight: 600, fontSize: 13.5, marginTop: 2 }}>{data.name}</div>
+      <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
+    </div>
+  );
+}
+
+const nodeTypes = { flowNode: FlowNodeWidget, datasetNode: DatasetNode };
+
+// Même rôle que son homonyme dans LineageCanvas.jsx : fitView ne s'applique qu'au montage,
+// donc on re-cadre à la main quand le nombre de nœuds change (chargement async) — seulement
+// tant qu'aucun viewport d'onglet n'est déjà mémorisé (voir hasSavedViewport plus bas).
+function FitViewOnChange({ nodeCount }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (nodeCount === 0) return;
+    const id = requestAnimationFrame(() => fitView({ padding: 0.15, duration: 200 }));
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeCount, fitView]);
+  return null;
+}
+
+// Palette rapide Ctrl+K / lien profond ?node= — centre le canvas sur un nœud précis une fois
+// qu'il est bien présent dans la liste rendue (peut arriver un rendu après le chargement async).
+function CenterOnNode({ nodeId, nodes, onDone }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (!nodeId || !nodes.some((n) => n.id === nodeId)) return;
+    const id = requestAnimationFrame(() => {
+      fitView({ nodes: [{ id: nodeId }], duration: 250, maxZoom: 1.2 });
+      onDone?.();
+    });
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeId, nodes, fitView]);
+  return null;
+}
+
+function FlowCanvasInner({
+  nodes, edges, onNodeDragStop, onDoubleClickFlowNode, canDrop, onDropFlowNode,
+  defaultViewport, onMoveEnd, centerNodeId, onCenterDone, hasCustomLayout, onReorganize, reorganizeLabel, dropHint,
+}) {
+  const { screenToFlowPosition } = useReactFlow();
+  const [dragOver, setDragOver] = useState(false);
+  const hasSavedViewport = !!defaultViewport;
+
+  const handleNodeDoubleClick = (event, node) => {
+    if (!node.data?.refFlowId) return;
+    onDoubleClickFlowNode?.(node.data.refFlowId, { newTab: event.ctrlKey || event.metaKey });
+  };
+
+  const handleDragOver = (e) => {
+    if (!canDrop) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setDragOver(true);
+  };
+  const handleDragLeave = () => setDragOver(false);
+  const handleDrop = (e) => {
+    setDragOver(false);
+    if (!canDrop) return;
+    e.preventDefault();
+    let payload = null;
+    try {
+      payload = JSON.parse(e.dataTransfer.getData("application/json") || "null");
+    } catch {
+      payload = null;
+    }
+    if (!payload || payload.kind !== "FLOW") return;
+    const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    onDropFlowNode?.(payload.refFlowId, pos.x, pos.y);
+  };
+
+  return (
+    <ReactFlow
+      nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={!hasSavedViewport} minZoom={0.05}
+      proOptions={{ hideAttribution: true }} onNodeDragStop={onNodeDragStop}
+      onNodeDoubleClick={handleNodeDoubleClick}
+      defaultViewport={defaultViewport} onMoveEnd={(_e, viewport) => onMoveEnd?.(viewport)}
+      onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
+    >
+      <Background color="var(--border)" gap={18} />
+      <Controls showInteractive={false} />
+      {!hasSavedViewport && <FitViewOnChange nodeCount={nodes.length} />}
+      <CenterOnNode nodeId={centerNodeId} nodes={nodes} onDone={onCenterDone} />
+      {hasCustomLayout && (
+        <Panel position="top-right">
+          <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onReorganize}>
+            {reorganizeLabel}
+          </button>
+        </Panel>
+      )}
+      {canDrop && dragOver && (
+        <Panel position="top-center">
+          <div className="badge badge-accent" style={{ fontSize: 11 }}>{dropHint}</div>
+        </Panel>
+      )}
+    </ReactFlow>
+  );
+}
+
+export default function FlowCanvas({
+  flow, nodes: rawNodes = [], edges: rawEdges = [], datasets = [], flows = [], layers = [],
+  graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode,
+  defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
+}) {
+  const { t } = useTranslation();
+
+  // En mémoire seulement (décision 13 du plan) — réinitialisé dès que le graphe est rechargé
+  // (nouvelle identité de `rawNodes`) ou qu'on change de flux.
+  const [positionOverrides, setPositionOverrides] = useState({});
+  useEffect(() => { setPositionOverrides({}); }, [flow.id, rawNodes]);
+
+  const layoutPositions = useMemo(
+    () => layoutFlowGraph(rawNodes, rawEdges, { nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT }),
+    [rawNodes, rawEdges],
+  );
+
+  const datasetById = useMemo(() => Object.fromEntries(datasets.map((d) => [d.id, d])), [datasets]);
+  const flowById = useMemo(() => Object.fromEntries(flows.map((f) => [f.id, f])), [flows]);
+  const layerRoleById = useMemo(() => Object.fromEntries(layers.map((l) => [l.id, l.role])), [layers]);
+  const ghostLabel = t("medallion.flowWorkspace.node.ghost");
+  const lastRunLabel = t("medallion.flowWorkspace.node.lastRunUnavailable");
+
+  const xyNodes = useMemo(() => rawNodes.map((n) => {
+    const id = String(n.id);
+    if (n.kind === "DATASET") {
+      const dataset = datasetById[n.dataset_id];
+      return {
+        id, type: "datasetNode",
+        data: { layer: dataset?.layer, name: dataset?.name || `#${n.dataset_id}`, layerColor: LAYER_COLOR[dataset?.layer], ghost: n.is_ghost, ghostLabel },
+      };
+    }
+    if (n.kind === "FLOW") {
+      const refFlow = flowById[n.ref_flow_id];
+      const refGraph = graphCache.get(n.ref_flow_id);
+      return {
+        id, type: "flowNode",
+        data: {
+          refFlowId: n.ref_flow_id, kindLabel: t("medallion.flowWorkspace.node.flowKind"),
+          label: refFlow?.name || `#${n.ref_flow_id}`,
+          layerColor: refFlow?.layer_id != null ? LAYER_COLOR[layerRoleById[refFlow.layer_id]] : undefined,
+          taskCount: refGraph ? refGraph.nodes.length : null,
+          taskCountLabel: refGraph ? t("medallion.flowWorkspace.node.taskCount", { count: refGraph.nodes.length }) : "",
+          miniNodes: refGraph?.nodes, miniEdges: refGraph?.edges,
+          lastRunLabel, ensureLoaded: () => ensureGraphLoaded(n.ref_flow_id),
+        },
+      };
+    }
+    // kind === "PROJECT" — portée domain, pas encore routée (Étape 6) ; affichage minimal.
+    return {
+      id, type: "flowNode",
+      data: { refFlowId: null, kindLabel: t("medallion.flowWorkspace.node.projectKind"), label: `#${n.ref_project_id}`, taskCount: 0, taskCountLabel: "", lastRunLabel, ensureLoaded: () => {} },
+    };
+  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, t]);
+
+  const positionedNodes = useMemo(() => xyNodes.map((n) => ({
+    ...n,
+    position: positionOverrides[n.id] || layoutPositions[n.id] || { x: 0, y: 0 },
+    selected: centerNodeId != null && n.id === String(centerNodeId),
+  })), [xyNodes, positionOverrides, layoutPositions, centerNodeId]);
+
+  const xyEdges = useMemo(() => rawEdges.map((e) => ({
+    id: String(e.id), source: String(e.from_node_id), target: String(e.to_node_id),
+    style: { stroke: "var(--border)", strokeWidth: 1.5 },
+  })), [rawEdges]);
+
+  const handleNodeDragStop = (_evt, node) => {
+    if (readOnly) return;
+    setPositionOverrides((prev) => ({ ...prev, [node.id]: { x: node.position.x, y: node.position.y } }));
+  };
+
+  const canDrop = !readOnly && (flow.scope === "project_master" || flow.scope === "layer_master") && !!onDropFlowNode;
+  const hasCustomLayout = Object.keys(positionOverrides).length > 0;
+
+  return (
+    <div style={{ height: "calc(100vh - 360px)", minHeight: 480, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
+      <ReactFlowProvider>
+        <FlowCanvasInner
+          nodes={positionedNodes} edges={xyEdges} onNodeDragStop={handleNodeDragStop}
+          onDoubleClickFlowNode={onDoubleClickFlowNode} canDrop={canDrop} onDropFlowNode={onDropFlowNode}
+          defaultViewport={defaultViewport} onMoveEnd={onMoveEnd} centerNodeId={centerNodeId != null ? String(centerNodeId) : null}
+          onCenterDone={onCenterDone} hasCustomLayout={hasCustomLayout} onReorganize={() => setPositionOverrides({})}
+          reorganizeLabel={t("medallion.flowWorkspace.node.reorganize")} dropHint={t("medallion.flowWorkspace.dnd.dropHint")}
+        />
+      </ReactFlowProvider>
+    </div>
+  );
+}
