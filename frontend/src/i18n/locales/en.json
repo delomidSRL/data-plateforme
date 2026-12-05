@@ -6,6 +6,7 @@
     "cancel": "Cancel",
     "delete": "Delete",
     "edit": "Edit",
+    "rename": "Rename",
     "add": "Add",
     "close": "Close",
     "confirm": "Confirm",
@@ -906,6 +907,7 @@
     "tabVersions": "Versions",
     "tabAgent": "AI Assistant",
     "tabCode": "Code",
+    "tabConnectionsLayers": "Connections & layers",
     "buildTitle": "Build & deploy",
     "buildSteps": ["Generating the dbt project", "Creating Airflow connections", "Depositing the DAG", "Confirmation"],
     "airflowDetecting": "Airflow: detecting the DAG… ({{elapsed}}s)",
@@ -1069,7 +1071,27 @@
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} task(s)",
         "reorganize": "Reorganize",
-        "runFlow": "Run this flow"
+        "runFlow": "Run this flow",
+        "validate": "Validate",
+        "moveTitle": "Move \"{{name}}\" to…",
+        "moveNoTarget": "No other canvas with this layer role exists in this project.",
+        "moveChooseCanvas": "Choose a canvas…",
+        "move": "Move",
+        "moveFailed": "Could not move this dataset.",
+        "moved": "Dataset moved to the other canvas.",
+        "runStatus": {
+          "running": "running",
+          "success": "success",
+          "failed": "failed"
+        }
+      },
+      "edge": {
+        "deleteConfirm": "Delete this edge?"
+      },
+      "validate": {
+        "title": "Flow validation",
+        "ok": "Flow is valid.",
+        "goToNode": "Go to node"
       },
       "runFlow": {
         "started": "Flow run started."
@@ -1115,7 +1137,11 @@
         "copyTo": "Copy to…",
         "delete": "Delete",
         "newCanvas": "New canvas",
-        "duplicated": "Flow duplicated."
+        "duplicated": "Flow duplicated.",
+        "detachNode": "Remove from flow",
+        "moveNode": "Move to another canvas",
+        "deleteNode": "Delete",
+        "deleteNodeConfirm": "Remove this node from the canvas?"
       },
       "copyCanvas": {
         "title": "Copy \"{{name}}\" to…",
@@ -1147,6 +1173,66 @@
         "deleting": "Deleting…",
         "failed": "Could not delete this flow.",
         "deleted": "Flow deleted."
+      }
+    },
+    "connectionsLayers": {
+      "loadFailed": "Could not load this project's connections and layers.",
+      "connections": {
+        "title": "Connections declared by this project",
+        "caption": "One alias per connection, chosen from Data sources. Prod resolves through the existing promotion binding.",
+        "declare": "Declare a connection",
+        "declareTitle": "Declare a connection",
+        "declareDescription": "Pick an existing data source and give it an alias to use in this project.",
+        "declareFailed": "Could not declare this connection.",
+        "editTitle": "Edit connection",
+        "editDescription": "Change the alias or the data source it points to — the connection kind (warehouse, S3…) stays the original one.",
+        "editFailed": "Could not update this connection.",
+        "sourceLabel": "Data source",
+        "aliasLabel": "Alias",
+        "aliasTaken": "This project already has a connection with this alias.",
+        "colAlias": "Alias",
+        "colType": "Type",
+        "colDev": "DEV",
+        "colProd": "PROD",
+        "empty": "No connection declared yet.",
+        "noProdEnv": "No prod environment",
+        "prodUnmapped": "Not mapped",
+        "prodUnconfirmed": "to confirm",
+        "reachable": "Reachable",
+        "unreachable": "Unreachable",
+        "untested": "Not tested",
+        "deleteConfirm": "Delete connection \"{{alias}}\"?",
+        "deleteFailed": "Could not delete this connection."
+      },
+      "layers": {
+        "title": "Project layers",
+        "caption": "Free-form label, fixed technical role. The order here sets the Master Flow's default order.",
+        "newLayer": "New layer",
+        "empty": "No layer yet.",
+        "canvasCount": "{{count}} canvas",
+        "changeTarget": "Change target",
+        "createTitle": "New layer",
+        "createFailed": "Could not create this layer.",
+        "nameLabel": "Label",
+        "roleLabel": "Technical role",
+        "targetConnectionLabel": "Target connection",
+        "targetConnectionPlaceholder": "Choose a connection…",
+        "s3BronzeOnlyHint": "An S3 target is only offered for a bronze-role layer: dbt-postgres doesn't write to S3.",
+        "schemaLabel": "Schema",
+        "prefixLabel": "S3 prefix",
+        "positionLabel": "Position in the Master Flow",
+        "positionOnly": "Only layer",
+        "positionBefore": "Before {{name}}",
+        "positionBetween": "After {{before}}, before {{after}}",
+        "positionAfter": "After {{name}}",
+        "create": "Create layer",
+        "renameFailed": "Could not rename this layer.",
+        "deleteConfirm": "Delete layer \"{{name}}\"?",
+        "deleteFailed": "Could not delete this layer.",
+        "reorderFailed": "Could not reorder layers.",
+        "targetTitle": "Change target — {{name}}",
+        "retargetConfirm": "This layer already has deployed datasets — changing its target may orphan their physical tables. Continue?",
+        "retargetFailed": "Could not change this layer's target."
       }
     },
     "preflight": {
@@ -1341,7 +1427,11 @@
       "runTriggered": "Run triggered.",
       "triggerFailed": "Trigger failed.",
       "viewInAirflow": "Airflow",
-      "state": { "queued": "Queued", "running": "Running", "success": "Succeeded", "failed": "Failed" }
+      "state": { "queued": "Queued", "running": "Running", "success": "Succeeded", "failed": "Failed" },
+      "colDetail": "",
+      "detailLoading": "Loading detail…",
+      "detailEmpty": "No detail available for this run.",
+      "nodeState": { "pending": "Pending", "running": "Running", "success": "Succeeded", "failed": "Failed" }
     },
     "readOnly": {
       "banner": "View only — {{owner}}'s project"

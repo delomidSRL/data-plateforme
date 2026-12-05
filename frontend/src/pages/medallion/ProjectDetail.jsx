@@ -24,6 +24,7 @@ import BuildImpactModal from "./BuildImpactModal.jsx";
 import QualityTab from "./QualityTab.jsx";
 import VersionsTab from "./VersionsTab.jsx";
 import AgentTab from "./AgentTab.jsx";
+import ConnectionsLayersTab from "./ConnectionsLayersTab.jsx";
 // Module 19 — lazy: Monaco (~4 MB) must never land in the app's main bundle for users who
 // never open the Code tab (§1 "chargement local des workers", not "chargé au démarrage").
 const CodeTab = lazy(() => import("./CodeTab.jsx"));
@@ -855,6 +856,7 @@ export default function ProjectDetail({ readOnly = false }) {
           <button className="btn-ghost" style={{ opacity: tab === "versions" ? 1 : 0.6 }} onClick={() => setTab("versions")}>{t("medallion.tabVersions")}</button>
           <button className="btn-ghost" style={{ opacity: tab === "agent" ? 1 : 0.6 }} onClick={() => setTab("agent")}>{t("medallion.tabAgent")}</button>
           <button className="btn-ghost" style={{ opacity: tab === "code" ? 1 : 0.6 }} onClick={() => setTab("code")}>{Icon.code()} {t("medallion.tabCode")}</button>
+          <button className="btn-ghost" style={{ opacity: tab === "connectionsLayers" ? 1 : 0.6 }} onClick={() => setTab("connectionsLayers")}>{t("medallion.tabConnectionsLayers")}</button>
         </div>
       </div>
 
@@ -979,13 +981,14 @@ export default function ProjectDetail({ readOnly = false }) {
         </>
       )}
 
-      {tab === "runs" && <RunsTab project={project} readOnly={readOnly} environment={selectedEnvironment} binding={activeBinding} />}
+      {tab === "runs" && <RunsTab project={project} readOnly={readOnly} environment={selectedEnvironment} binding={activeBinding} datasets={datasets} />}
 
       {tab === "quality" && <QualityTab project={project} quality={quality} openAlerts={openAlerts} onReload={loadQuality} readOnly={readOnly} />}
       {tab === "versions" && (
         <VersionsTab project={project} readOnly={readOnly} binding={activeBinding} onRestored={(v) => { setRestoredBanner(v.is_restore_of_version_number); load(); }} />
       )}
       {tab === "agent" && <AgentTab project={project} readOnly={readOnly} onExecutionUpdate={handleExecutionUpdate} />}
+      {tab === "connectionsLayers" && <ConnectionsLayersTab project={project} readOnly={readOnly} />}
       {tab === "code" && (
         <Suspense fallback={<div className="card" style={{ padding: 16, color: "var(--text-muted)", fontSize: 12.5 }}>{t("medallion.code.loading")}</div>}>
           <CodeTab

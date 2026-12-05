@@ -210,6 +210,123 @@ def _ordered_ref_flow_ids(db: Session, master_flow_id: int) -> list[int]:
     return [by_id[nid].ref_flow_id for nid in order if by_id[nid].ref_flow_id is not None]
 
 
+class _ResolvedCanvasGroup:
+    """Un groupe couche+canvas résolu — le même regroupement que les deux `TaskGroup` imbriqués
+    de `render_dag_flows` pour un dataset de ce groupe. Partagé par `flow_task_group_prefix_map`
+    (encode layer/canvas en identifiants sûrs pour Airflow) et `flow_node_grouping_map` (couche/
+    canvas humains, pour le point 5 — arbre et Gantt des runs) : une seule résolution, deux
+    projections, pour qu'il soit structurellement impossible qu'elles divergent."""
+
+    __slots__ = ("layer", "canvas_id", "canvas_name", "datasets")
+
+    def __init__(self, layer: ProjectLayer, canvas_id: int, canvas_name: str, datasets: list[MedallionDataset]):
+        self.layer = layer
+        self.canvas_id = canvas_id
+        self.canvas_name = canvas_name
+        self.datasets = datasets
+
+
+def _resolve_canvas_groups(db: Session, project: MedallionProject, datasets: list[MedallionDataset]) -> list[_ResolvedCanvasGroup]:
+    """Résolution couche/canvas/orphelins EXACTEMENT identique à celle de `render_dag_flows`
+    ci-dessous (même ordre de Master Flow, même rattachement d'un dataset orphelin au premier
+    canvas résolu de son rôle, mêmes canvas bronze vides ignorés) — si `render_dag_flows` change
+    cette résolution, cette fonction doit être mise à jour en miroir, sinon le statut par nœud
+    (et l'arbre/Gantt du point 5) pointerait vers un canvas qui n'existe plus dans le DAG
+    réellement déployé. `[]` pour tout projet legacy (l'appelant garde alors le comportement à
+    plat)."""
+    if project.orchestration_mode != OrchestrationMode.flows:
+        return []
+
+    datasets_by_flow_id: dict[int, list[MedallionDataset]] = {}
+    for d in datasets:
+        if d.flow_id is not None:
+            datasets_by_flow_id.setdefault(d.flow_id, []).append(d)
+
+    project_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
+    layers_by_id = {layer.id: layer for layer in project_layers}
+
+    project_master = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.project_master).first()
+    ordered_layer_master_ids = _ordered_ref_flow_ids(db, project_master.id) if project_master else []
+    layer_masters = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.layer_master).all()
+    layer_master_by_id = {f.id: f for f in layer_masters}
+    seen_layer_ids = {layer_master_by_id[fid].layer_id for fid in ordered_layer_master_ids if fid in layer_master_by_id}
+    for layer in project_layers:
+        layer_master = next((f for f in layer_masters if f.layer_id == layer.id), None)
+        if layer_master is not None and layer.id not in seen_layer_ids:
+            ordered_layer_master_ids.append(layer_master.id)
+
+    groups: list[_ResolvedCanvasGroup] = []
+    for layer_master_id in ordered_layer_master_ids:
+        layer_master = layer_master_by_id.get(layer_master_id)
+        layer = layers_by_id.get(layer_master.layer_id) if layer_master else None
+        if layer is None:
+            continue
+        role = layer.role
+
+        ordered_canvas_ids = _ordered_ref_flow_ids(db, layer_master.id)
+        canvases: list[tuple[int, str, list[MedallionDataset]]] = []
+        for canvas_id in ordered_canvas_ids:
+            canvas_datasets = [d for d in datasets_by_flow_id.get(canvas_id, []) if d.layer == role]
+            if role == MedallionLayer.bronze and not canvas_datasets:
+                continue  # même garde que render_dag_flows : pas de TaskGroup bronze vide
+            canvas = db.get(Flow, canvas_id)
+            canvases.append((canvas_id, canvas.name if canvas else f"#{canvas_id}", canvas_datasets))
+
+        all_canvas_dataset_ids = {d.id for _, _, ds in canvases for d in ds}
+        orphans = [d for d in datasets if d.layer == role and d.id not in all_canvas_dataset_ids]
+        if orphans and canvases:
+            canvases[0][2].extend(orphans)
+        elif orphans:
+            canvases.append((0, _LAYER_LABEL_FALLBACK.get(role, role.value), orphans))
+
+        for canvas_id, canvas_name, canvas_datasets in canvases:
+            groups.append(_ResolvedCanvasGroup(layer, canvas_id, canvas_name, canvas_datasets))
+
+    return groups
+
+
+_LAYER_LABEL_FALLBACK = {MedallionLayer.bronze: "Bronze", MedallionLayer.silver: "Silver", MedallionLayer.gold: "Gold"}
+
+
+def flow_task_group_prefix_map(db: Session, project: MedallionProject, datasets: list[MedallionDataset]) -> dict[int, str]:
+    """Module 21 — correctif pré-recette, point 4 : pour un projet `orchestration_mode='flows'`,
+    le task_id Airflow réel d'un dataset n'est plus le nom "plat" du mode legacy
+    (`ingest_bronze_x`/`dbt_run_silver`/`dbt_run_gold`/`ml_x`) mais ce même nom imbriqué dans
+    deux `TaskGroup` (couche puis canvas) — Airflow expose alors son task_id complet comme
+    `"{layer_safe}.{canvas_safe}.{nom}"` (cf. dag_flows.py.j2 et la lecture de task_id dans
+    `GET .../taskInstances`, voir medallion.py::get_run_node_status). Ce dict dataset_id ->
+    "{layer_safe}.{canvas_safe}" est ce que `run_scope.py` préfixe à ses task_ids pour un tel
+    projet ; `{}` pour tout projet legacy (l'appelant doit alors garder le nom plat)."""
+    prefix_by_dataset: dict[int, str] = {}
+    for group in _resolve_canvas_groups(db, project, datasets):
+        role = group.layer.role
+        layer_safe = f"layer_{_safe_identifier(role.value)}_{group.layer.id}"
+        canvas_safe = (
+            f"{_safe_identifier(role.value)}_{_safe_identifier(group.canvas_name)}_{group.canvas_id}"
+            if group.canvas_id else f"{_safe_identifier(role.value)}_default"
+        )
+        full_prefix = f"{layer_safe}.{canvas_safe}"
+        for d in group.datasets:
+            prefix_by_dataset[d.id] = full_prefix
+    return prefix_by_dataset
+
+
+def flow_node_grouping_map(db: Session, project: MedallionProject, datasets: list[MedallionDataset]) -> dict[int, dict]:
+    """Module 21 — correctif pré-recette, point 5 : regroupement couche/canvas humainement
+    lisible d'un dataset, pour l'arbre et le Gantt des runs (RunsTab.jsx) — même résolution que
+    `flow_task_group_prefix_map` ci-dessus (voir `_resolve_canvas_groups`), mais couche/canvas
+    "id + nom" plutôt qu'identifiants sûrs pour Airflow. `{}` pour tout projet legacy (l'appelant
+    retombe alors sur un affichage plat, sans arbre)."""
+    grouping: dict[int, dict] = {}
+    for group in _resolve_canvas_groups(db, project, datasets):
+        for d in group.datasets:
+            grouping[d.id] = {
+                "layer_id": group.layer.id, "layer_name": group.layer.name, "layer_role": group.layer.role.value,
+                "canvas_id": group.canvas_id or None, "canvas_name": group.canvas_name,
+            }
+    return grouping
+
+
 def render_dag_flows(db: Session, project: MedallionProject, datasets: list[MedallionDataset], object_store: DataSource, dbt_bin: str = DBT_BIN) -> str:
     """Module 21 étape 4 — équivalent de `render_dag()` pour `orchestration_mode='flows'` :
     un `TaskGroup` par ProjectLayer, imbriquant un `TaskGroup` par canvas enfant, avec un seul

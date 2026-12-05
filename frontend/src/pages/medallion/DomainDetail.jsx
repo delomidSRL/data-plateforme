@@ -9,6 +9,7 @@ import { Button } from "../../components/ui/Button.jsx";
 import FlowCanvas from "./flowWorkspace/FlowCanvas.jsx";
 import ScheduleField, { describeSchedule, isValidSchedule } from "./ScheduleField.jsx";
 import RunPreflightModal from "./RunPreflightModal.jsx";
+import RunDetailTree from "./RunDetailTree.jsx";
 
 const RUN_STATE_TONE = { queued: "neutral", running: "accent", success: "accent", failed: "neutral", cancelled: "neutral" };
 const NODE_STATE_TONE = { pending: "neutral", running: "accent", success: "accent", failed: "neutral", skipped: "neutral", upstream_failed: "neutral" };
@@ -100,6 +101,21 @@ export default function DomainDetail() {
   const domainProjects = useMemo(() => Object.fromEntries(attached.map((p) => [p.id, p])), [attached]);
   const nodeRunStates = useMemo(() => Object.fromEntries((activeRun?.node_runs || []).map((nr) => [String(nr.node_id), nr.state])), [activeRun]);
   const nodeLabel = (node) => domainProjects[node.ref_project_id]?.name || `#${node.ref_project_id}`;
+
+  // Module 21 — correctif pré-recette, point 5 : arbre et Gantt des runs jusqu'aux couches et
+  // canvas — un nœud PROJET de ce domaine déplié montre le détail layer/canvas du VRAI
+  // MedallionRun de ce sous-projet (nr.medallion_run_id, posé par domain_orchestrator), via le
+  // même RunDetailTree que RunsTab.jsx. Les datasets de ce sous-projet ne sont chargés qu'à la
+  // demande (jamais pour tous les projets attachés d'un coup — un domaine peut en avoir
+  // beaucoup) et mis en cache par projet le temps de la page.
+  const [expandedNodeRunId, setExpandedNodeRunId] = useState(null);
+  const [datasetsByProject, setDatasetsByProject] = useState({});
+  const ensureProjectDatasets = (pid) => {
+    if (datasetsByProject[pid]) return;
+    medallionApi.listDatasets(pid).then((list) => {
+      setDatasetsByProject((prev) => ({ ...prev, [pid]: list }));
+    }).catch(() => {});
+  };
 
   // Module 21 étape 8 — regroupe les runs déjà chargés par chaîne de tentatives
   // (root_run_id ?? id lui-même), triées par id croissant dans chaque chaîne ; les chaînes sont
@@ -311,19 +327,44 @@ export default function DomainDetail() {
             {activeRun.node_runs.map((nr) => {
               const node = graph?.nodes.find((n) => n.id === nr.node_id);
               const span = ganttSpan(activeRun, nr);
+              const project = node ? domainProjects[node.ref_project_id] : null;
+              const expandable = nr.medallion_run_id != null && project != null;
+              const expanded = expandable && expandedNodeRunId === nr.id;
               return (
-                <div key={nr.id} style={{ display: "flex", alignItems: "center", gap: 8 }} title={nr.error || ""}>
-                  <span style={{ width: 150, flexShrink: 0, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {node ? nodeLabel(node) : `#${nr.node_id}`}
-                  </span>
-                  <Badge tone={NODE_STATE_TONE[nr.state]}>{t(`medallion.domains.nodeState.${nr.state}`)}</Badge>
-                  <div style={{ flex: 1, minWidth: 60, height: 8, background: "var(--border)", borderRadius: 4, position: "relative" }}>
-                    {span && <div style={{ position: "absolute", top: 0, bottom: 0, left: span.left, width: span.width, background: "var(--accent)", borderRadius: 4 }} />}
+                <div key={nr.id}>
+                  <div
+                    style={{ display: "flex", alignItems: "center", gap: 8, cursor: expandable ? "pointer" : "default" }} title={nr.error || ""}
+                    onClick={() => {
+                      if (!expandable) return;
+                      if (!expanded) ensureProjectDatasets(project.id);
+                      setExpandedNodeRunId(expanded ? null : nr.id);
+                    }}
+                  >
+                    {expandable
+                      ? (expanded ? Icon.chevronDown({ width: 12, height: 12 }) : Icon.chevronRight({ width: 12, height: 12 }))
+                      : <span style={{ width: 12, display: "inline-block" }} />}
+                    <span style={{ width: 138, flexShrink: 0, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {node ? nodeLabel(node) : `#${nr.node_id}`}
+                    </span>
+                    <Badge tone={NODE_STATE_TONE[nr.state]}>{t(`medallion.domains.nodeState.${nr.state}`)}</Badge>
+                    <div style={{ flex: 1, minWidth: 60, height: 8, background: "var(--border)", borderRadius: 4, position: "relative" }}>
+                      {span && <div style={{ position: "absolute", top: 0, bottom: 0, left: span.left, width: span.width, background: "var(--accent)", borderRadius: 4 }} />}
+                    </div>
+                    {nr.logs_url && (
+                      <a href={nr.logs_url} target="_blank" rel="noreferrer" className="link" style={{ fontSize: 11.5, flexShrink: 0, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }} onClick={(e) => e.stopPropagation()}>
+                        {Icon.externalLink({ width: 12, height: 12 })} {t("medallion.domains.detail.viewInAirflow")}
+                      </a>
+                    )}
                   </div>
-                  {nr.logs_url && (
-                    <a href={nr.logs_url} target="_blank" rel="noreferrer" className="link" style={{ fontSize: 11.5, flexShrink: 0, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
-                      {Icon.externalLink({ width: 12, height: 12 })} {t("medallion.domains.detail.viewInAirflow")}
-                    </a>
+                  {expanded && (
+                    <div style={{ marginLeft: 20, borderLeft: "1px solid var(--border)" }}>
+                      <RunDetailTree
+                        project={project}
+                        run={{ id: nr.medallion_run_id, started_at: nr.started_at, finished_at: nr.finished_at }}
+                        datasetById={Object.fromEntries((datasetsByProject[project.id] || []).map((d) => [d.id, d]))}
+                        t={t}
+                      />
+                    </div>
                   )}
                 </div>
               );

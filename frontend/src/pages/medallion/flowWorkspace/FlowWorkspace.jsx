@@ -16,6 +16,8 @@ import DeleteFlowModal from "./DeleteFlowModal.jsx";
 import FlowParamsModal from "./FlowParamsModal.jsx";
 import FlowNodeBindingsModal from "./FlowNodeBindingsModal.jsx";
 import CopyCanvasModal from "./CopyCanvasModal.jsx";
+import MoveNodeToCanvasModal from "./MoveNodeToCanvasModal.jsx";
+import FlowValidateModal from "./FlowValidateModal.jsx";
 
 // Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
 // décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
@@ -145,6 +147,62 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFlowId]);
 
+  // Module 21 — correctif pré-recette, point 5 : statut en direct des nœuds du canvas VISIBLE
+  // uniquement (décision explicite — pas de polling pour les onglets en arrière-plan). Même
+  // mécanisme que ProjectDetail.jsx (poll .../node-status en boucle via setTimeout auto-replanifié
+  // jusqu'à état terminal), mais par flowId plutôt que par run global projet, et avec en plus une
+  // "découverte" best-effort : si on ouvre/revient sur un onglet sans avoir nous-mêmes déclenché
+  // de run depuis cette session (RUN déclenché ailleurs — bouton RUN d'un nœud, onglet Runs, cron,
+  // watch), on retrouve le run project-wide le plus récent encore non terminal et on s'y raccroche.
+  // Limite assumée : si deux runs tournent en même temps sur deux canvas différents du même
+  // projet, seul le plus récent des deux est retrouvé par la découverte (RunOut n'expose pas
+  // node_plan — rien ne permet de savoir depuis le frontend lequel cible quel canvas avant de
+  // l'avoir interrogé) ; sans impact visuel si c'est le mauvais (aucun des node_key ne matche
+  // alors les datasets de CE canvas, donc aucune fausse couleur, juste pas de statut affiché.
+  const [flowRunStatus, setFlowRunStatus] = useState(() => new Map()); // flowId -> { runId, nodes }
+  const activeFlowIdRef = useRef(null);
+  const trackedRunIdRef = useRef(new Map()); // flowId -> runId suivi (déclenché ici ou découvert)
+  const discoveryAttemptedRef = useRef(new Set()); // flowId déjà sondés une fois (pas de re-poll listRuns en boucle)
+  const flowRunPollTimerRef = useRef(null);
+
+  const pollFlowRunStatus = (flowId, runId) => {
+    medallionApi.getRunNodeStatus(project.id, runId).then((res) => {
+      setFlowRunStatus((prev) => {
+        const next = new Map(prev);
+        next.set(flowId, { runId, nodes: res.nodes });
+        return next;
+      });
+      const terminal = res.run_state === "success" || res.run_state === "failed";
+      if (!terminal && activeFlowIdRef.current === flowId) {
+        flowRunPollTimerRef.current = setTimeout(() => pollFlowRunStatus(flowId, runId), 2500);
+      }
+    }).catch(() => {
+      if (activeFlowIdRef.current === flowId) {
+        flowRunPollTimerRef.current = setTimeout(() => pollFlowRunStatus(flowId, runId), 4000);
+      }
+    });
+  };
+
+  useEffect(() => {
+    activeFlowIdRef.current = activeFlowId;
+    if (flowRunPollTimerRef.current) { clearTimeout(flowRunPollTimerRef.current); flowRunPollTimerRef.current = null; }
+    if (activeFlowId == null) return;
+    const tracked = trackedRunIdRef.current.get(activeFlowId);
+    if (tracked != null) { pollFlowRunStatus(activeFlowId, tracked); return; }
+    if (discoveryAttemptedRef.current.has(activeFlowId)) return;
+    discoveryAttemptedRef.current.add(activeFlowId);
+    medallionApi.listRuns(project.id).then((runs) => {
+      if (activeFlowIdRef.current !== activeFlowId) return;
+      const live = runs.find((r) => r.state === "queued" || r.state === "running");
+      if (live) {
+        trackedRunIdRef.current.set(activeFlowId, live.id);
+        pollFlowRunStatus(activeFlowId, live.id);
+      }
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFlowId]);
+  useEffect(() => () => { if (flowRunPollTimerRef.current) clearTimeout(flowRunPollTimerRef.current); }, []);
+
   // Applique le lien profond (/flows/:flowId, ?node=) une seule fois, par-dessus les onglets
   // déjà restaurés depuis localStorage : réutilise un onglet existant sur ce flux s'il y en a
   // un, sinon en ouvre un nouveau — ne remplace jamais l'ensemble des onglets ouverts.
@@ -242,8 +300,89 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
   const handleRunFlow = async (flowId) => {
     setActionError(null);
     try {
-      await medallionApi.runFlow(project.id, flowId);
+      const run = await medallionApi.runFlow(project.id, flowId);
       showToast(t("medallion.flowWorkspace.runFlow.started"));
+      trackedRunIdRef.current.set(flowId, run.id);
+      discoveryAttemptedRef.current.add(flowId);
+      if (flowRunPollTimerRef.current) clearTimeout(flowRunPollTimerRef.current);
+      if (activeFlowIdRef.current === flowId) pollFlowRunStatus(flowId, run.id);
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  // Module 21 — correctif pré-recette, point 3 : recharge le graphe actif après toute mutation
+  // de nœuds/arêtes (créer/supprimer une arête, retirer/déplacer/supprimer un nœud) — même
+  // convention que handleDropFlowNode ci-dessus, pas de diff incrémental côté client.
+  const reloadActiveGraph = async () => {
+    if (activeFlowId == null) return;
+    const graph = await medallionApi.getFlowGraph(project.id, activeFlowId);
+    setGraphCache((prev) => {
+      const next = new Map(prev);
+      next.set(activeFlowId, graph);
+      return next;
+    });
+  };
+
+  const handleCreateEdge = async (fromNodeId, toNodeId) => {
+    if (activeFlowId == null) return;
+    setActionError(null);
+    try {
+      await medallionApi.createFlowEdge(project.id, activeFlowId, { from_node_id: Number(fromNodeId), to_node_id: Number(toNodeId) });
+      await reloadActiveGraph();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleDeleteEdge = async (edge) => {
+    if (activeFlowId == null) return;
+    if (!window.confirm(t("medallion.flowWorkspace.edge.deleteConfirm"))) return;
+    setActionError(null);
+    try {
+      await medallionApi.deleteFlowEdge(project.id, activeFlowId, edge.id);
+      await reloadActiveGraph();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleNodeContextMenu = (event, node) => {
+    setContextMenu({ x: event.clientX, y: event.clientY, target: { kind: "node", node } });
+  };
+
+  const handleDetachNode = async (node) => {
+    setContextMenu(null);
+    if (activeFlowId == null) return;
+    setActionError(null);
+    try {
+      await medallionApi.detachFlowNode(project.id, activeFlowId, node.id);
+      await reloadActiveGraph();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleDeleteNode = async (node) => {
+    setContextMenu(null);
+    if (activeFlowId == null) return;
+    if (!window.confirm(t("medallion.flowWorkspace.contextMenu.deleteNodeConfirm"))) return;
+    setActionError(null);
+    try {
+      await medallionApi.deleteFlowNode(project.id, activeFlowId, node.id);
+      await reloadActiveGraph();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleValidateFlow = async () => {
+    if (activeFlowId == null) return;
+    setActionError(null);
+    try {
+      const result = await medallionApi.validateFlow(project.id, activeFlowId);
+      if (result.ok) showToast(t("medallion.flowWorkspace.validate.ok"));
+      else setActiveModal({ type: "validate", result });
     } catch (err) {
       setActionError(err.message);
     }
@@ -395,12 +534,17 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               key={activeFlowId}
               flow={activeGraph.flow} nodes={activeGraph.nodes} edges={activeGraph.edges}
               datasets={datasets} flows={flows} layers={layers}
+              datasetRunStatus={flowRunStatus.get(activeFlowId)?.nodes}
               graphCache={graphCache} ensureGraphLoaded={ensureGraphLoaded}
               onDoubleClickFlowNode={(refFlowId, { newTab } = {}) => (newTab ? openNewTab(refFlowId) : navigateTo(activeTabIndex, refFlowId))}
               onDropFlowNode={readOnly ? undefined : handleDropFlowNode}
               onRunFlow={readOnly ? undefined : () => handleRunFlow(activeFlowId)}
               onOpenParams={readOnly ? undefined : () => setActiveModal({ type: "params", flow: activeGraph.flow })}
               onEditNodeBindings={readOnly ? undefined : (node) => setActiveModal({ type: "bindings", node, ownFlow: activeGraph.flow, refFlow: flowById.get(node.ref_flow_id) })}
+              onCreateEdge={readOnly ? undefined : handleCreateEdge}
+              onDeleteEdge={readOnly ? undefined : handleDeleteEdge}
+              onNodeContextMenu={readOnly ? undefined : handleNodeContextMenu}
+              onValidateFlow={readOnly ? undefined : handleValidateFlow}
               defaultViewport={viewportByFlowIdRef.current.get(activeFlowId)}
               onMoveEnd={(viewport) => { viewportByFlowIdRef.current.set(activeFlowId, viewport); }}
               centerNodeId={centeredNodeId} onCenterDone={() => setCenteredNodeId(null)}
@@ -472,6 +616,32 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               {Icon.plus()} {t("medallion.flowWorkspace.contextMenu.newCanvas")}
             </button>
           )}
+          {contextMenu.target.kind === "node" && (
+            <>
+              {contextMenu.target.node.kind === "FLOW" && (
+                <button
+                  type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                  onClick={() => handleDetachNode(contextMenu.target.node)}
+                >
+                  {Icon.x({ width: 14, height: 14 })} {t("medallion.flowWorkspace.contextMenu.detachNode")}
+                </button>
+              )}
+              {contextMenu.target.node.kind === "DATASET" && !contextMenu.target.node.is_ghost && (
+                <button
+                  type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                  onClick={() => { setActiveModal({ type: "moveNode", node: contextMenu.target.node }); setContextMenu(null); }}
+                >
+                  {Icon.share()} {t("medallion.flowWorkspace.contextMenu.moveNode")}
+                </button>
+              )}
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", color: "var(--danger)" }}
+                onClick={() => handleDeleteNode(contextMenu.target.node)}
+              >
+                {Icon.trash()} {t("medallion.flowWorkspace.contextMenu.deleteNode")}
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -503,6 +673,30 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       )}
       {activeModal?.type === "params" && (
         <FlowParamsModal projectId={project.id} flow={activeModal.flow} onClose={() => setActiveModal(null)} />
+      )}
+      {activeModal?.type === "moveNode" && (
+        <MoveNodeToCanvasModal
+          project={project} node={activeModal.node} dataset={datasets.find((d) => d.id === activeModal.node.dataset_id)}
+          currentFlowId={activeFlowId} flows={flows} layers={layers}
+          onClose={() => setActiveModal(null)}
+          onMoved={(targetFlowId) => {
+            reloadActiveGraph();
+            setGraphCache((prev) => {
+              if (!prev.has(targetFlowId)) return prev;
+              const next = new Map(prev);
+              next.delete(targetFlowId);
+              return next;
+            });
+            setActiveModal(null);
+            showToast(t("medallion.flowWorkspace.node.moved"));
+          }}
+        />
+      )}
+      {activeModal?.type === "validate" && (
+        <FlowValidateModal
+          result={activeModal.result} onClose={() => setActiveModal(null)}
+          onGoToNode={(nodeId) => { setActiveModal(null); setCenteredNodeId(nodeId); }}
+        />
       )}
       {activeModal?.type === "bindings" && activeModal.refFlow && (
         <FlowNodeBindingsModal

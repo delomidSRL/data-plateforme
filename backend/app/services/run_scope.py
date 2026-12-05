@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.models.flow import Flow, FlowNode, FlowNodeKind
-from app.models.medallion import MedallionDataset, MedallionLayer, TransformType
+from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, TransformType
 from app.services import payload_structure
-from app.services.dag_render import _dataset_table_name, _safe_identifier
+from app.services.dag_render import _dataset_table_name, _safe_identifier, flow_task_group_prefix_map
 
 STAGE_PREFIX = {"unpacked": "01_unpacked", "typed": "02_typed"}
 
@@ -55,16 +55,28 @@ def _upstream_closure(by_id: dict[int, MedallionDataset], start_id: int) -> list
     return [by_id[i] for i in visited if i in by_id]
 
 
-def _add_dataset_to_maps(d: MedallionDataset, node_task_map: dict[str, str], node_model_map: dict[str, str]) -> None:
+def _add_dataset_to_maps(
+    d: MedallionDataset, node_task_map: dict[str, str], node_model_map: dict[str, str],
+    task_prefixes: dict[int, str] | None = None,
+) -> None:
+    """Module 21 — correctif pré-recette, point 4 : `task_prefixes` (depuis
+    `dag_render.flow_task_group_prefix_map`, `{}` pour tout projet legacy) donne, pour un projet
+    `orchestration_mode='flows'`, le `"{layer_safe}.{canvas_safe}"` dans lequel le task Airflow
+    de CE dataset est imbriqué — absent (legacy, ou dataset non résolu dans un canvas) : nom
+    plat identique à avant. Le nom lui-même change aussi pour silver/gold non-ML : un seul
+    `run_dbt` par canvas (dag_flows.py.j2), jamais `dbt_run_silver`/`dbt_run_gold` qui n'existe
+    que dans un DAG legacy (une tâche par couche ENTIÈRE, pas par canvas)."""
+    prefix = (task_prefixes or {}).get(d.id)
+    head = f"{prefix}." if prefix else ""
     if d.layer == MedallionLayer.bronze:
-        node_task_map[str(d.id)] = f"ingest_bronze_{_safe_identifier(d.name)}"
+        node_task_map[str(d.id)] = f"{head}ingest_bronze_{_safe_identifier(d.name)}"
     elif d.layer == MedallionLayer.gold and d.transform_type == TransformType.python:
-        node_task_map[str(d.id)] = f"ml_{_safe_identifier(d.name)}"
+        node_task_map[str(d.id)] = f"{head}ml_{_safe_identifier(d.name)}"
     elif d.layer == MedallionLayer.silver:
-        node_task_map[str(d.id)] = "dbt_run_silver"
+        node_task_map[str(d.id)] = f"{head}run_dbt" if prefix else "dbt_run_silver"
         node_model_map[str(d.id)] = _dataset_table_name(d)
     else:
-        node_task_map[str(d.id)] = "dbt_run_gold"
+        node_task_map[str(d.id)] = f"{head}run_dbt" if prefix else "dbt_run_gold"
         node_model_map[str(d.id)] = _dataset_table_name(d)
 
 
@@ -81,16 +93,22 @@ def _add_structuration_stages(
         node_model_map[node_key] = model_name
 
 
-def compute_full_scope(datasets: list[MedallionDataset], structured_bronze_ids: set[int] = frozenset()) -> dict[str, dict[str, str]]:
+def compute_full_scope(
+    datasets: list[MedallionDataset], structured_bronze_ids: set[int] = frozenset(),
+    task_prefixes: dict[int, str] | None = None,
+) -> dict[str, dict[str, str]]:
     """node_task_map/node_model_map for an UNSCOPED run ("Exécuter maintenant" / schedule) —
     every real dataset, plus every structured bronze's structuration stages, touches
     everything by definition. UX ask — per-node run history must show these runs too, not
-    only RUN-button clicks, so they need a node_plan populated exactly like a targeted one."""
+    only RUN-button clicks, so they need a node_plan populated exactly like a targeted one.
+
+    `task_prefixes` — see `_add_dataset_to_maps`; `None`/`{}` for a legacy project (the only
+    case the caller can skip computing it, since it's always empty there anyway)."""
     node_task_map: dict[str, str] = {}
     node_model_map: dict[str, str] = {}
     silver_models: set[str] = set()  # unused by the caller, _add_structuration_stages needs it
     for d in datasets:
-        _add_dataset_to_maps(d, node_task_map, node_model_map)
+        _add_dataset_to_maps(d, node_task_map, node_model_map, task_prefixes)
         if d.layer == MedallionLayer.bronze and d.id in structured_bronze_ids:
             _add_structuration_stages(d, ["unpacked", "typed"], silver_models, node_task_map, node_model_map)
     return {"nodes": node_task_map, "models": node_model_map}
@@ -98,7 +116,7 @@ def compute_full_scope(datasets: list[MedallionDataset], structured_bronze_ids: 
 
 def compute_run_scope(
     datasets: list[MedallionDataset], dataset: MedallionDataset, stage: str | None,
-    structured_bronze_ids: set[int] = frozenset(),
+    structured_bronze_ids: set[int] = frozenset(), task_prefixes: dict[int, str] | None = None,
 ) -> RunScope:
     """`dataset` is always a real row — for the 01_unpacked/02_typed synthetic canvas nodes
     (never their own MedallionDataset, see workspace_sync.resolve()) the caller passes the
@@ -121,7 +139,7 @@ def compute_run_scope(
     node_task_map: dict[str, str] = {}
     node_model_map: dict[str, str] = {}
     for d in closure:
-        _add_dataset_to_maps(d, node_task_map, node_model_map)
+        _add_dataset_to_maps(d, node_task_map, node_model_map, task_prefixes)
 
     if stage:
         # Direct click on a synthetic stage node itself — only as far as that one stage.
@@ -242,12 +260,17 @@ def compute_flow_scope(db: Session, flow_id: int) -> RunScope:
     if project_id is None or not dataset_ids:
         return empty
 
+    project = db.get(MedallionProject, project_id)
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project_id).all()
     by_id = {d.id: d for d in datasets}
     structured = payload_structure.bulk_structured(db, datasets)
     structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
+    # Module 21 — correctif pré-recette, point 4 : "Exécuter ce flux" n'a de sens que pour un
+    # projet `orchestration_mode='flows'` (le bouton n'existe pas en legacy) — task_prefixes
+    # est donc toujours non vide ici, contrairement aux autres appelants de compute_run_scope.
+    task_prefixes = flow_task_group_prefix_map(db, project, datasets) if project else {}
 
-    scopes = [compute_run_scope(datasets, by_id[did], None, structured_bronze_ids) for did in dataset_ids if did in by_id]
+    scopes = [compute_run_scope(datasets, by_id[did], None, structured_bronze_ids, task_prefixes) for did in dataset_ids if did in by_id]
     if not scopes:
         return empty
     merged = merge_scopes(scopes)

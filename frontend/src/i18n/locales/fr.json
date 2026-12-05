@@ -6,6 +6,7 @@
     "cancel": "Annuler",
     "delete": "Supprimer",
     "edit": "Modifier",
+    "rename": "Renommer",
     "add": "Ajouter",
     "close": "Fermer",
     "confirm": "Confirmer",
@@ -906,6 +907,7 @@
     "tabVersions": "Versions",
     "tabAgent": "Assistant IA",
     "tabCode": "Code",
+    "tabConnectionsLayers": "Connexions et couches",
     "buildTitle": "Build & déployer",
     "buildSteps": ["Génération du projet dbt", "Création des connexions Airflow", "Dépôt du DAG", "Confirmation"],
     "airflowDetecting": "Airflow : détection du DAG en cours… ({{elapsed}}s)",
@@ -1069,7 +1071,27 @@
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} tâche(s)",
         "reorganize": "Réorganiser",
-        "runFlow": "Exécuter ce flux"
+        "runFlow": "Exécuter ce flux",
+        "validate": "Valider",
+        "moveTitle": "Déplacer « {{name}} » vers…",
+        "moveNoTarget": "Aucun autre canvas de ce rôle de couche n'existe dans ce projet.",
+        "moveChooseCanvas": "Choisir un canvas…",
+        "move": "Déplacer",
+        "moveFailed": "Impossible de déplacer ce dataset.",
+        "moved": "Dataset déplacé vers l'autre canvas.",
+        "runStatus": {
+          "running": "en cours",
+          "success": "succès",
+          "failed": "échec"
+        }
+      },
+      "edge": {
+        "deleteConfirm": "Supprimer cette arête ?"
+      },
+      "validate": {
+        "title": "Validation du flux",
+        "ok": "Flux valide.",
+        "goToNode": "Voir le nœud"
       },
       "runFlow": {
         "started": "Exécution du flux lancée."
@@ -1115,7 +1137,11 @@
         "copyTo": "Copier vers…",
         "delete": "Supprimer",
         "newCanvas": "Nouveau canvas",
-        "duplicated": "Flux dupliqué."
+        "duplicated": "Flux dupliqué.",
+        "detachNode": "Retirer du flux",
+        "moveNode": "Déplacer vers un autre canvas",
+        "deleteNode": "Supprimer",
+        "deleteNodeConfirm": "Supprimer ce nœud du canvas ?"
       },
       "copyCanvas": {
         "title": "Copier « {{name}} » vers…",
@@ -1147,6 +1173,66 @@
         "deleting": "Suppression…",
         "failed": "Impossible de supprimer ce flux.",
         "deleted": "Flux supprimé."
+      }
+    },
+    "connectionsLayers": {
+      "loadFailed": "Impossible de charger les connexions et couches de ce projet.",
+      "connections": {
+        "title": "Connexions déclarées du projet",
+        "caption": "Un alias par connexion, choisie dans Sources de données. La prod se résout par le binding de promotion existant.",
+        "declare": "Déclarer une connexion",
+        "declareTitle": "Déclarer une connexion",
+        "declareDescription": "Choisissez une source de données existante et donnez-lui un alias à utiliser dans ce projet.",
+        "declareFailed": "Impossible de déclarer cette connexion.",
+        "editTitle": "Modifier la connexion",
+        "editDescription": "Changez l'alias ou la source de données pointée — le type de connexion (entrepôt, S3…) reste celui d'origine.",
+        "editFailed": "Impossible de modifier cette connexion.",
+        "sourceLabel": "Source de données",
+        "aliasLabel": "Alias",
+        "aliasTaken": "Ce projet a déjà une connexion avec cet alias.",
+        "colAlias": "Alias",
+        "colType": "Type",
+        "colDev": "DEV",
+        "colProd": "PROD",
+        "empty": "Aucune connexion déclarée pour l'instant.",
+        "noProdEnv": "Pas d'environnement prod",
+        "prodUnmapped": "Non mappé",
+        "prodUnconfirmed": "à confirmer",
+        "reachable": "Joignable",
+        "unreachable": "Injoignable",
+        "untested": "Non testée",
+        "deleteConfirm": "Supprimer la connexion « {{alias}} » ?",
+        "deleteFailed": "Impossible de supprimer cette connexion."
+      },
+      "layers": {
+        "title": "Couches du projet",
+        "caption": "Libellé libre, rôle technique imposé. L'ordre ici donne l'ordre par défaut du Master Flow.",
+        "newLayer": "Nouvelle couche",
+        "empty": "Aucune couche pour l'instant.",
+        "canvasCount": "{{count}} canvas",
+        "changeTarget": "Changer la cible",
+        "createTitle": "Nouvelle couche",
+        "createFailed": "Impossible de créer cette couche.",
+        "nameLabel": "Libellé",
+        "roleLabel": "Rôle technique",
+        "targetConnectionLabel": "Connexion cible",
+        "targetConnectionPlaceholder": "Choisir une connexion…",
+        "s3BronzeOnlyHint": "Une cible S3 n'est proposée que pour une couche de rôle bronze : dbt-postgres n'écrit pas dans S3.",
+        "schemaLabel": "Schéma",
+        "prefixLabel": "Préfixe S3",
+        "positionLabel": "Position dans le Master Flow",
+        "positionOnly": "Seule couche",
+        "positionBefore": "Avant {{name}}",
+        "positionBetween": "Après {{before}}, avant {{after}}",
+        "positionAfter": "Après {{name}}",
+        "create": "Créer la couche",
+        "renameFailed": "Impossible de renommer cette couche.",
+        "deleteConfirm": "Supprimer la couche « {{name}} » ?",
+        "deleteFailed": "Impossible de supprimer cette couche.",
+        "reorderFailed": "Impossible de réordonner les couches.",
+        "targetTitle": "Changer la cible — {{name}}",
+        "retargetConfirm": "Cette couche a déjà des datasets déployés — changer sa cible peut orpheliner leurs tables physiques. Continuer ?",
+        "retargetFailed": "Impossible de changer la cible de cette couche."
       }
     },
     "preflight": {
@@ -1341,7 +1427,11 @@
       "runTriggered": "Exécution déclenchée.",
       "triggerFailed": "Déclenchement impossible.",
       "viewInAirflow": "Airflow",
-      "state": { "queued": "En attente", "running": "En cours", "success": "Réussi", "failed": "Échoué" }
+      "state": { "queued": "En attente", "running": "En cours", "success": "Réussi", "failed": "Échoué" },
+      "colDetail": "",
+      "detailLoading": "Chargement du détail…",
+      "detailEmpty": "Aucun détail disponible pour ce run.",
+      "nodeState": { "pending": "En attente", "running": "En cours", "success": "Réussi", "failed": "Échoué" }
     },
     "readOnly": {
       "banner": "Consultation (lecture seule) — projet de {{owner}}"

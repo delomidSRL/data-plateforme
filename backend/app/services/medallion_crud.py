@@ -1,8 +1,10 @@
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.models.flow import Flow, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, ProjectStatus, TransformType
 from app.schemas.medallion import DatasetCreate
+from app.services import flow_bootstrap
 
 _LAYER_ORDER = {MedallionLayer.bronze: 0, MedallionLayer.silver: 1, MedallionLayer.gold: 2}
 
@@ -31,23 +33,59 @@ def validate_lineage(db: Session, pid: int, layer: MedallionLayer, upstream_ids:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"'{u.name}' ({u.layer.value}) est d'une couche supérieure à {layer.value}.")
 
 
-def create_dataset_internal(db: Session, project: MedallionProject, payload: DatasetCreate) -> MedallionDataset:
+def create_dataset_internal(db: Session, project: MedallionProject, payload: DatasetCreate, *, attach_to_canvas: bool = True) -> MedallionDataset:
     """Shared by the HTTP route (routes/medallion.py) and the Module 13 execution machine
     (services/pipeline_execute.py) — a plan-generated dataset must be indistinguishable from
     one created by hand (§6.5.4), so both paths go through the exact same construction.
     Flushes (not commits) — the caller controls the transaction boundary, since Module 13
     creates bronze/silver/gold in one pass and needs earlier rows' real ids before the later
-    ones' upstream_dataset_ids can be resolved."""
+    ones' upstream_dataset_ids can be resolved.
+
+    `attach_to_canvas=False` — only `project_portability._materialize_bundle_datasets` passes
+    this: it places every imported dataset into the bundle's OWN canvas right after (see
+    `_materialize_bundle_flows`), so this function's own default-canvas attachment would just
+    create a second, throwaway owning FlowNode for the same dataset otherwise."""
     validate_lineage(db, project.id, payload.layer, payload.upstream_dataset_ids, payload.transform_type)
-    dataset = MedallionDataset(project_id=project.id, **payload.model_dump())
+    fields = payload.model_dump()
+    flow_hint = fields.pop("flow_id", None)
+    dataset = MedallionDataset(project_id=project.id, **fields)
     db.add(dataset)
     db.flush()
+    if attach_to_canvas:
+        _attach_dataset_to_canvas(db, project, dataset, flow_hint)
     if project.status in (ProjectStatus.deployed, ProjectStatus.paused):
         # A paused project still has a real, live DAG in Airflow (just not currently
         # triggering) — an edit staled it exactly as much as it would a running one. Missing
         # this case meant editing anything on a paused project never showed "à redéployer".
         project.has_pending_changes = True
     return dataset
+
+
+def _attach_dataset_to_canvas(db: Session, project: MedallionProject, dataset: MedallionDataset, flow_hint: int | None) -> None:
+    """Module 21 correctif pré-recette, point 1 — « tout dataset créé par les routes existantes
+    reçoit layer_id et flow_id (canvas actif ou canvas par défaut de sa couche) ». `flow_hint`
+    (DatasetCreate.flow_id) is today never sent by any frontend caller — the "canvas actif"
+    half of that sentence — but is validated and honored here so a future caller (FlowCanvas
+    growing its own "add dataset" affordance) only needs to start sending it, not wait on a
+    second backend change."""
+    layer = flow = None
+    if flow_hint is not None:
+        flow = db.get(Flow, flow_hint)
+        if flow is None or flow.project_id != project.id or flow.scope != FlowScope.child:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "invalid_canvas", "message": "Ce canvas n'existe pas ou n'est pas un canvas enfant de ce projet."})
+        layer = db.get(ProjectLayer, flow.layer_id) if flow.layer_id is not None else None
+        if layer is None or layer.role != dataset.layer:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "layer_role_mismatch", "message": "Le canvas choisi doit appartenir à une couche du même rôle que le dataset."})
+    else:
+        layer, flow = flow_bootstrap.default_canvas_for_role(db, project, dataset.layer)
+
+    if flow is None or layer is None:
+        return  # projet jamais bootstrappé (fixture de test construite à la main) — degrade proprement
+
+    dataset.layer_id = layer.id
+    dataset.flow_id = flow.id
+    db.add(FlowNode(flow_id=flow.id, kind=FlowNodeKind.DATASET, dataset_id=dataset.id, is_ghost=False))
+    db.flush()
 
 
 def upsert_dataset_internal(db: Session, project: MedallionProject, payload: DatasetCreate) -> MedallionDataset:
@@ -69,7 +107,10 @@ def upsert_dataset_internal(db: Session, project: MedallionProject, payload: Dat
         return create_dataset_internal(db, project, payload)
 
     validate_lineage(db, project.id, payload.layer, payload.upstream_dataset_ids, payload.transform_type)
-    for field, value in payload.model_dump(exclude={"layer", "name"}).items():
+    # flow_id excluded like layer/name — this re-execution path never manages canvas placement
+    # (no FlowNode lifecycle here), so blindly applying payload.flow_id (None on every Module 13
+    # call) would silently null out whatever canvas the dataset was already attached to.
+    for field, value in payload.model_dump(exclude={"layer", "name", "flow_id"}).items():
         setattr(existing, field, value)
     if project.status in (ProjectStatus.deployed, ProjectStatus.paused):
         project.has_pending_changes = True

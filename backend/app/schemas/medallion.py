@@ -148,6 +148,11 @@ class DatasetCreate(BaseModel):
     tests: list[dict] = Field(default_factory=list)
     description: str | None = None
 
+    # Module 21 correctif pré-recette, point 1 — « canvas actif » : le canvas enfant (scope
+    # child) où placer ce dataset. Omis (le cas de tout appelant aujourd'hui) -> le canvas par
+    # défaut de sa couche (services/medallion_crud._attach_dataset_to_canvas).
+    flow_id: int | None = None
+
     @model_validator(mode="after")
     def _validate_layer_fields(self):
         if self.layer == MedallionLayer.bronze:
@@ -545,6 +550,15 @@ class RunPreflightOut(BaseModel):
 class RunNodeStatusEntry(BaseModel):
     status: Literal["pending", "running", "success", "failed"]
     error: str | None = None
+    # Module 21 — correctif pré-recette, point 5 : arbre et Gantt des runs jusqu'aux couches et
+    # canvas (RunsTab.jsx) — None pour tout projet legacy (dag_render.flow_node_grouping_map
+    # retourne alors `{}`) ou pour un nœud jamais vu dans les taskInstances Airflow du run.
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    layer_id: int | None = None
+    layer_name: str | None = None
+    canvas_id: int | None = None
+    canvas_name: str | None = None
 
 
 class RunNodeStatusOut(BaseModel):

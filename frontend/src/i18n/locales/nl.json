@@ -6,6 +6,7 @@
     "cancel": "Annuleren",
     "delete": "Verwijderen",
     "edit": "Bewerken",
+    "rename": "Hernoemen",
     "add": "Toevoegen",
     "close": "Sluiten",
     "confirm": "Bevestigen",
@@ -906,6 +907,7 @@
     "tabVersions": "Versies",
     "tabAgent": "AI-assistent",
     "tabCode": "Code",
+    "tabConnectionsLayers": "Verbindingen en lagen",
     "buildTitle": "Bouwen & implementeren",
     "buildSteps": ["dbt-project genereren", "Airflow-verbindingen aanmaken", "DAG plaatsen", "Bevestiging"],
     "airflowDetecting": "Airflow: DAG wordt gedetecteerd… ({{elapsed}}s)",
@@ -1069,7 +1071,27 @@
         "lastRunUnavailable": "—",
         "taskCount": "{{count}} taak/taken",
         "reorganize": "Herschikken",
-        "runFlow": "Deze flow uitvoeren"
+        "runFlow": "Deze flow uitvoeren",
+        "validate": "Valideren",
+        "moveTitle": "\"{{name}}\" verplaatsen naar…",
+        "moveNoTarget": "Er bestaat geen ander canvas met deze laagrol in dit project.",
+        "moveChooseCanvas": "Kies een canvas…",
+        "move": "Verplaatsen",
+        "moveFailed": "Kan deze dataset niet verplaatsen.",
+        "moved": "Dataset verplaatst naar het andere canvas.",
+        "runStatus": {
+          "running": "actief",
+          "success": "geslaagd",
+          "failed": "mislukt"
+        }
+      },
+      "edge": {
+        "deleteConfirm": "Deze verbinding verwijderen?"
+      },
+      "validate": {
+        "title": "Flowvalidatie",
+        "ok": "Flow is geldig.",
+        "goToNode": "Naar knoop"
       },
       "runFlow": {
         "started": "Flow-uitvoering gestart."
@@ -1115,7 +1137,11 @@
         "copyTo": "Kopiëren naar…",
         "delete": "Verwijderen",
         "newCanvas": "Nieuw canvas",
-        "duplicated": "Flow gedupliceerd."
+        "duplicated": "Flow gedupliceerd.",
+        "detachNode": "Verwijderen uit flow",
+        "moveNode": "Verplaatsen naar ander canvas",
+        "deleteNode": "Verwijderen",
+        "deleteNodeConfirm": "Deze knoop uit het canvas verwijderen?"
       },
       "copyCanvas": {
         "title": "\"{{name}}\" kopiëren naar…",
@@ -1147,6 +1173,66 @@
         "deleting": "Verwijderen…",
         "failed": "Kan deze flow niet verwijderen.",
         "deleted": "Flow verwijderd."
+      }
+    },
+    "connectionsLayers": {
+      "loadFailed": "Kan de connecties en lagen van dit project niet laden.",
+      "connections": {
+        "title": "Connecties van dit project",
+        "caption": "Eén alias per connectie, gekozen uit Databronnen. Prod wordt via de bestaande promotie-binding opgelost.",
+        "declare": "Connectie declareren",
+        "declareTitle": "Connectie declareren",
+        "declareDescription": "Kies een bestaande databron en geef er een alias voor dit project aan.",
+        "declareFailed": "Kan deze connectie niet declareren.",
+        "editTitle": "Connectie wijzigen",
+        "editDescription": "Wijzig de alias of de databron waarnaar deze verwijst — het connectietype (warehouse, S3…) blijft het oorspronkelijke.",
+        "editFailed": "Kan deze connectie niet wijzigen.",
+        "sourceLabel": "Databron",
+        "aliasLabel": "Alias",
+        "aliasTaken": "Dit project heeft al een connectie met deze alias.",
+        "colAlias": "Alias",
+        "colType": "Type",
+        "colDev": "DEV",
+        "colProd": "PROD",
+        "empty": "Nog geen connectie gedeclareerd.",
+        "noProdEnv": "Geen prod-omgeving",
+        "prodUnmapped": "Niet gekoppeld",
+        "prodUnconfirmed": "te bevestigen",
+        "reachable": "Bereikbaar",
+        "unreachable": "Onbereikbaar",
+        "untested": "Niet getest",
+        "deleteConfirm": "Connectie '{{alias}}' verwijderen?",
+        "deleteFailed": "Kan deze connectie niet verwijderen."
+      },
+      "layers": {
+        "title": "Lagen van dit project",
+        "caption": "Vrij label, vaste technische rol. De volgorde hier bepaalt de standaardvolgorde van de Master Flow.",
+        "newLayer": "Nieuwe laag",
+        "empty": "Nog geen laag.",
+        "canvasCount": "{{count}} canvas",
+        "changeTarget": "Doel wijzigen",
+        "createTitle": "Nieuwe laag",
+        "createFailed": "Kan deze laag niet aanmaken.",
+        "nameLabel": "Label",
+        "roleLabel": "Technische rol",
+        "targetConnectionLabel": "Doelconnectie",
+        "targetConnectionPlaceholder": "Kies een connectie…",
+        "s3BronzeOnlyHint": "Een S3-doel wordt alleen aangeboden voor een laag met rol bronze: dbt-postgres schrijft niet naar S3.",
+        "schemaLabel": "Schema",
+        "prefixLabel": "S3-prefix",
+        "positionLabel": "Positie in de Master Flow",
+        "positionOnly": "Enige laag",
+        "positionBefore": "Voor {{name}}",
+        "positionBetween": "Na {{before}}, voor {{after}}",
+        "positionAfter": "Na {{name}}",
+        "create": "Laag aanmaken",
+        "renameFailed": "Kan deze laag niet hernoemen.",
+        "deleteConfirm": "Laag '{{name}}' verwijderen?",
+        "deleteFailed": "Kan deze laag niet verwijderen.",
+        "reorderFailed": "Kan de lagen niet opnieuw ordenen.",
+        "targetTitle": "Doel wijzigen — {{name}}",
+        "retargetConfirm": "Deze laag heeft al gedeployde datasets — het doel wijzigen kan hun fysieke tabellen wezen maken. Doorgaan?",
+        "retargetFailed": "Kan het doel van deze laag niet wijzigen."
       }
     },
     "preflight": {
@@ -1341,7 +1427,11 @@
       "runTriggered": "Uitvoering gestart.",
       "triggerFailed": "Starten mislukt.",
       "viewInAirflow": "Airflow",
-      "state": { "queued": "In wachtrij", "running": "Actief", "success": "Geslaagd", "failed": "Mislukt" }
+      "state": { "queued": "In wachtrij", "running": "Actief", "success": "Geslaagd", "failed": "Mislukt" },
+      "colDetail": "",
+      "detailLoading": "Detail laden…",
+      "detailEmpty": "Geen detail beschikbaar voor deze run.",
+      "nodeState": { "pending": "In wachtrij", "running": "Actief", "success": "Geslaagd", "failed": "Mislukt" }
     },
     "readOnly": {
       "banner": "Alleen bekijken — project van {{owner}}"

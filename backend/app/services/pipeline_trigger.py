@@ -12,7 +12,7 @@ from app.models.airflow_instance import AirflowInstance
 from app.models.medallion import MedallionDataset, MedallionProject, MedallionRun, OrchestrationMode, RunState
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.schemas.medallion import RunTriggerRequest
-from app.services import airflow_api, airflow_instances, flow_params, payload_structure, run_scope
+from app.services import airflow_api, airflow_instances, dag_render, flow_params, payload_structure, run_scope
 from app.services.run_scope import RunScope
 
 
@@ -90,7 +90,8 @@ async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEn
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
     structured = payload_structure.bulk_structured(db, datasets)
     structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
-    full_scope = run_scope.compute_full_scope(datasets, structured_bronze_ids)
+    task_prefixes = dag_render.flow_task_group_prefix_map(db, project, datasets)
+    full_scope = run_scope.compute_full_scope(datasets, structured_bronze_ids, task_prefixes)
 
     conf = {"params": resolved_params} if resolved_params is not None else None
 

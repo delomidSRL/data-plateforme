@@ -105,7 +105,7 @@ from app.schemas.payload_structuration import (
     StructurationUpdate,
 )
 from app.schemas.file_import import ColumnsOut, FileImportOut, ImportFromObjectStoreCreate, ObjectStoreColumnsRequest
-from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_params, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
+from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_bootstrap, flow_params, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
 from app.services.ai_config import get_ai_config
 from app.services.superset_instances import get_superset_config
 from app.services.medallion_crud import create_dataset_internal, layer_rank, validate_lineage
@@ -203,6 +203,18 @@ def create_project(payload: ProjectCreate, background_tasks: BackgroundTasks, db
         project_id=project.id, environment=environment, is_home=True, status=ProjectStatus.draft, **binding_fields,
     )
     db.add(home_binding)
+
+    # Module 21 correctif pré-recette, point 1 — tout nouveau projet reçoit la même structure de
+    # flux que celle que la migration a7c4e9b21d35 a donnée aux projets déjà existants (couches
+    # Bronze/Silver/Gold, connexions WAREHOUSE/OBJECT_STORE, canvas enfants, Master Flows), dans
+    # la même transaction que sa création. orchestration_mode reste 'legacy' (voir
+    # flow_bootstrap.bootstrap_project) — rien d'observable ne change pour un projet qui n'édite
+    # jamais sa structure de flux.
+    flow_bootstrap.bootstrap_project(
+        db, project,
+        warehouse_source_id=binding_fields["warehouse_source_id"], object_store_source_id=binding_fields["object_store_source_id"],
+    )
+
     db.commit()
     db.refresh(project)
 
@@ -641,7 +653,8 @@ async def run_to_node(did: int, payload: RunNodeRequest, db: Session = Depends(g
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
 
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
-    scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets))
+    task_prefixes = dag_render.flow_task_group_prefix_map(db, project, datasets)
+    scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets), task_prefixes)
     params = _resolve_flow_params_for_trigger(db, project, payload.params)
     return await _trigger_scoped_run(db, project, scope, project.home_binding, params=params)
 
@@ -658,7 +671,8 @@ async def run_to_node_for_binding(env: str, did: int, payload: RunNodeRequest, d
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
 
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
-    scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets))
+    task_prefixes = dag_render.flow_task_group_prefix_map(db, project, datasets)
+    scope = run_scope.compute_run_scope(datasets, dataset, payload.stage, _structured_bronze_ids(db, datasets), task_prefixes)
     params = _resolve_flow_params_for_trigger(db, project, payload.params)
     return await _trigger_scoped_run(db, project, scope, binding, params=params)
 
@@ -674,6 +688,7 @@ async def run_selection(payload: RunSelectionRequest, db: Session = Depends(get_
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
     by_id = {d.id: d for d in datasets}
     structured_bronze_ids = _structured_bronze_ids(db, datasets)
+    task_prefixes = dag_render.flow_task_group_prefix_map(db, project, datasets)
 
     scopes = []
     for item in payload.items:
@@ -682,7 +697,7 @@ async def run_selection(payload: RunSelectionRequest, db: Session = Depends(get_
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset {item.dataset_id} introuvable.")
         if item.stage and dataset.layer != MedallionLayer.bronze:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
-        scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids))
+        scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids, task_prefixes))
 
     params = _resolve_flow_params_for_trigger(db, project, payload.params)
     return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), project.home_binding, params=params)
@@ -698,6 +713,7 @@ async def run_selection_for_binding(env: str, payload: RunSelectionRequest, db: 
     datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
     by_id = {d.id: d for d in datasets}
     structured_bronze_ids = _structured_bronze_ids(db, datasets)
+    task_prefixes = dag_render.flow_task_group_prefix_map(db, project, datasets)
 
     scopes = []
     for item in payload.items:
@@ -706,7 +722,7 @@ async def run_selection_for_binding(env: str, payload: RunSelectionRequest, db: 
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset {item.dataset_id} introuvable.")
         if item.stage and dataset.layer != MedallionLayer.bronze:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="L'étape de structuration n'est disponible que pour un dataset bronze.")
-        scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids))
+        scopes.append(run_scope.compute_run_scope(datasets, dataset, item.stage, structured_bronze_ids, task_prefixes))
 
     params = _resolve_flow_params_for_trigger(db, project, payload.params)
     return await _trigger_scoped_run(db, project, run_scope.merge_scopes(scopes), binding, params=params)
@@ -830,9 +846,22 @@ async def get_run_node_status(run_id: int, db: Session = Depends(get_db), projec
         progress_cache: dict[str, dict[str, str]] = {}
         result_cache: dict[str, dict[str, dict]] = {}
 
+        # Module 21 — correctif pré-recette, point 5 : regroupement couche/canvas pour l'arbre
+        # et le Gantt des runs (RunsTab.jsx) — `{}` pour tout projet legacy (voir
+        # flow_node_grouping_map), les champs layer_*/canvas_* restent alors None ci-dessous.
+        grouping_datasets = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
+        grouping = dag_render.flow_node_grouping_map(db, project, grouping_datasets)
+
         for node_key, task_id in nodes_map.items():
             ti = ti_by_task.get(task_id)
             state = ti.get("state") if ti else None
+            # node_key est soit l'id du dataset tel quel, soit "silver-{unpacked|typed}-{id}"
+            # (étapes de structuration synthétiques) — le dernier segment est toujours l'id réel.
+            try:
+                dataset_id = int(node_key.rsplit("-", 1)[-1])
+            except ValueError:
+                dataset_id = None
+            group = grouping.get(dataset_id) if dataset_id is not None else None
             if state in _RUNNING_TASK_STATES:
                 node_status = "running"
             elif state == "success":
@@ -876,7 +905,12 @@ async def get_run_node_status(run_id: int, db: Session = Depends(get_db), projec
                     error = _extract_error_snippet(log_text)
                 except airflow_api.AirflowAPIError:
                     error = "Échec — logs Airflow indisponibles."
-            result[node_key] = RunNodeStatusEntry(status=node_status, error=error)
+            result[node_key] = RunNodeStatusEntry(
+                status=node_status, error=error,
+                started_at=ti.get("start_date") if ti else None, finished_at=ti.get("end_date") if ti else None,
+                layer_id=group.get("layer_id") if group else None, layer_name=group.get("layer_name") if group else None,
+                canvas_id=group.get("canvas_id") if group else None, canvas_name=group.get("canvas_name") if group else None,
+            )
 
         if run.state in (RunState.success, RunState.failed):
             run.node_plan = {**node_plan, "results": {k: v.model_dump() for k, v in result.items()}}

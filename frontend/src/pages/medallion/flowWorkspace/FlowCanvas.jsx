@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, Panel, Handle, Position } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { LAYER_COLOR } from "../layerColors.js";
+import { RUN_STATUS_COLOR } from "../RunButton.jsx";
 import { layoutFlowGraph } from "./dagreLayout.js";
 import FlowNodeWidget from "./FlowNodeWidget.jsx";
 
@@ -23,7 +24,24 @@ const RUN_STATE_COLOR = {
   running: "var(--ember)", success: "#2f9e6e", failed: "var(--danger)", upstream_failed: "var(--danger)",
 };
 
+// Module 21 — correctif pré-recette, point 3 : un port n'est visible (et donc "tirable") que
+// sur un canvas interactif (data.connectable, posé par FlowCanvas selon !readOnly) — sur un
+// canvas en lecture seule (DomainDetail.jsx), les ports restent invisibles comme avant.
+const HANDLE_STYLE_VISIBLE = { width: 9, height: 9, background: "var(--text-muted)", border: "2px solid var(--surface)" };
+const HANDLE_STYLE_HIDDEN = { opacity: 0 };
+
+// Module 21 — correctif pré-recette, point 5 : statut en direct d'un nœud — même convention
+// visuelle que RunButton.jsx (orange+spinner en cours, vert succès, rouge échec, message
+// d'erreur en title), posée ici sur le nœud du canvas lui-même plutôt que sur un bouton séparé.
+function RunStatusDot({ status, error, title }) {
+  if (!status) return null;
+  if (status === "running") return <span className="run-spinner" title={title} />;
+  if (status !== "success" && status !== "failed") return null;
+  return <span title={error || title} style={{ width: 8, height: 8, borderRadius: "50%", background: RUN_STATUS_COLOR[status], flexShrink: 0 }} />;
+}
+
 function DatasetNode({ data, selected }) {
+  const handleStyle = data.connectable ? HANDLE_STYLE_VISIBLE : HANDLE_STYLE_HIDDEN;
   return (
     <div
       className="card"
@@ -32,18 +50,35 @@ function DatasetNode({ data, selected }) {
         boxShadow: selected ? "0 0 0 2px var(--ember)" : "0 1px 3px rgba(0,0,0,.08)",
       }}
     >
-      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <Handle type="target" position={Position.Left} style={handleStyle} />
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".06em", color: "var(--text-muted)", fontFamily: "var(--font-m)" }}>{data.layer}</div>
+        <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".06em", color: "var(--text-muted)", fontFamily: "var(--font-m)", flex: 1 }}>{data.layer}</div>
         {data.ghost && <span className="badge" style={{ fontSize: 9.5, padding: "1px 6px" }}>{data.ghostLabel}</span>}
+        <RunStatusDot status={data.runStatus?.status} error={data.runStatus?.error} />
       </div>
       <div style={{ fontWeight: 600, fontSize: 13.5, marginTop: 2 }}>{data.name}</div>
-      <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
+      <Handle type="source" position={Position.Right} style={handleStyle} />
     </div>
   );
 }
 
 const nodeTypes = { flowNode: FlowNodeWidget, datasetNode: DatasetNode };
+
+// Agrégation best-effort pour un nœud FLOW replié : regarde seulement les nœuds DATASET
+// DIRECTS du canvas référencé déjà en cache (un niveau, pas de récursion dans les FLOW imbriqués
+// plus profonds) — couvre le cas courant (Master Flow de couche -> canvas direct de datasets),
+// suffisant pour voir "ça tourne/c'est bon/ça a cassé" sans drill-down.
+function aggregateRunStatus(refGraphNodes, datasetRunStatus) {
+  const statuses = refGraphNodes
+    .filter((n) => n.kind === "DATASET")
+    .map((n) => datasetRunStatus[String(n.dataset_id)]?.status)
+    .filter(Boolean);
+  if (statuses.length === 0) return undefined;
+  if (statuses.includes("running")) return { status: "running" };
+  if (statuses.includes("failed")) return { status: "failed" };
+  if (statuses.every((s) => s === "success")) return { status: "success" };
+  return undefined;
+}
 
 // Même rôle que son homonyme dans LineageCanvas.jsx : fitView ne s'applique qu'au montage,
 // donc on re-cadre à la main quand le nombre de nœuds change (chargement async) — seulement
@@ -78,7 +113,8 @@ function CenterOnNode({ nodeId, nodes, onDone }) {
 function FlowCanvasInner({
   nodes, edges, onNodeDragStop, onDoubleClickFlowNode, canDrop, onDropFlowNode,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, hasCustomLayout, onReorganize, reorganizeLabel, dropHint,
-  onRunFlow, runFlowLabel, onOpenParams, paramsLabel,
+  onRunFlow, runFlowLabel, onOpenParams, paramsLabel, onConnectNodes, onEdgeClick, onNodeContextMenu,
+  onValidateFlow, validateLabel, connectable,
 }) {
   const { screenToFlowPosition } = useReactFlow();
   const [dragOver, setDragOver] = useState(false);
@@ -87,6 +123,18 @@ function FlowCanvasInner({
   const handleNodeDoubleClick = (event, node) => {
     if (!node.data?.refFlowId) return;
     onDoubleClickFlowNode?.(node.data.refFlowId, { newTab: event.ctrlKey || event.metaKey });
+  };
+
+  const handleNodeContextMenu = (event, node) => {
+    if (!onNodeContextMenu) return;
+    event.preventDefault();
+    onNodeContextMenu(event, node);
+  };
+
+  const handleEdgeClick = (event, edge) => {
+    if (!onEdgeClick) return;
+    event.stopPropagation();
+    onEdgeClick(edge);
   };
 
   const handleDragOver = (e) => {
@@ -118,13 +166,21 @@ function FlowCanvasInner({
       onNodeDoubleClick={handleNodeDoubleClick}
       defaultViewport={defaultViewport} onMoveEnd={(_e, viewport) => onMoveEnd?.(viewport)}
       onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
+      nodesConnectable={connectable} onConnect={connectable ? (c) => onConnectNodes?.(c.source, c.target) : undefined}
+      onNodeContextMenu={handleNodeContextMenu} onEdgeClick={handleEdgeClick}
+      edgesFocusable={connectable} elementsSelectable
     >
       <Background color="var(--border)" gap={18} />
       <Controls showInteractive={false} />
       {!hasSavedViewport && <FitViewOnChange nodeCount={nodes.length} />}
       <CenterOnNode nodeId={centerNodeId} nodes={nodes} onDone={onCenterDone} />
-      {(hasCustomLayout || onRunFlow || onOpenParams) && (
+      {(hasCustomLayout || onRunFlow || onOpenParams || onValidateFlow) && (
         <Panel position="top-right" style={{ display: "flex", gap: 6 }}>
+          {onValidateFlow && (
+            <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onValidateFlow}>
+              {validateLabel}
+            </button>
+          )}
           {onOpenParams && (
             <button type="button" className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, background: "var(--surface)" }} onClick={onOpenParams}>
               {paramsLabel}
@@ -153,8 +209,9 @@ function FlowCanvasInner({
 
 export default function FlowCanvas({
   flow, nodes: rawNodes = [], edges: rawEdges = [], datasets = [], flows = [], layers = [],
-  domainProjects = {}, nodeRunStates = {},
+  domainProjects = {}, nodeRunStates = {}, datasetRunStatus = {},
   graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode, onRunFlow, onOpenParams, onEditNodeBindings,
+  onCreateEdge, onDeleteEdge, onNodeContextMenu, onValidateFlow,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
 }) {
   const { t } = useTranslation();
@@ -181,12 +238,16 @@ export default function FlowCanvas({
       const dataset = datasetById[n.dataset_id];
       return {
         id, type: "datasetNode",
-        data: { layer: dataset?.layer, name: dataset?.name || `#${n.dataset_id}`, layerColor: LAYER_COLOR[dataset?.layer], ghost: n.is_ghost, ghostLabel },
+        data: {
+          layer: dataset?.layer, name: dataset?.name || `#${n.dataset_id}`, layerColor: LAYER_COLOR[dataset?.layer],
+          ghost: n.is_ghost, ghostLabel, connectable: !readOnly, runStatus: datasetRunStatus[String(n.dataset_id)],
+        },
       };
     }
     if (n.kind === "FLOW") {
       const refFlow = flowById[n.ref_flow_id];
       const refGraph = graphCache.get(n.ref_flow_id);
+      const runStatus = refGraph ? aggregateRunStatus(refGraph.nodes, datasetRunStatus) : undefined;
       return {
         id, type: "flowNode",
         data: {
@@ -196,9 +257,11 @@ export default function FlowCanvas({
           taskCount: refGraph ? refGraph.nodes.length : null,
           taskCountLabel: refGraph ? t("medallion.flowWorkspace.node.taskCount", { count: refGraph.nodes.length }) : "",
           miniNodes: refGraph?.nodes, miniEdges: refGraph?.edges,
-          lastRunLabel, ensureLoaded: () => ensureGraphLoaded(n.ref_flow_id),
+          lastRunLabel: runStatus ? t(`medallion.flowWorkspace.node.runStatus.${runStatus.status}`) : lastRunLabel,
+          runStatus, ensureLoaded: () => ensureGraphLoaded(n.ref_flow_id),
           onEditBindings: !readOnly && onEditNodeBindings ? () => onEditNodeBindings(n) : null,
           bindingsLabel: t("medallion.flowWorkspace.bindingsModal.toolbarButton"),
+          connectable: !readOnly,
         },
       };
     }
@@ -217,9 +280,10 @@ export default function FlowCanvas({
         taskCountLabel: project ? `${project.environment} · v${project.active_version_id ?? "—"}` : "",
         lastRunLabel: runState ? t(`medallion.domains.nodeState.${runState}`) : lastRunLabel,
         ensureLoaded: () => {},
+        connectable: !readOnly,
       },
     };
-  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, t]);
+  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, datasetRunStatus, t]);
 
   const positionedNodes = useMemo(() => xyNodes.map((n) => ({
     ...n,
@@ -240,6 +304,16 @@ export default function FlowCanvas({
   const canDrop = !readOnly && (flow.scope === "project_master" || flow.scope === "layer_master") && !!onDropFlowNode;
   const hasCustomLayout = Object.keys(positionOverrides).length > 0;
 
+  const rawNodeById = useMemo(() => Object.fromEntries(rawNodes.map((n) => [String(n.id), n])), [rawNodes]);
+  const handleNodeContextMenu = (event, node) => {
+    const raw = rawNodeById[node.id];
+    if (raw) onNodeContextMenu?.(event, raw);
+  };
+  const handleEdgeClick = (edge) => {
+    const raw = rawEdges.find((e) => String(e.id) === edge.id);
+    if (raw) onDeleteEdge?.(raw);
+  };
+
   return (
     <div style={{ height: "calc(100vh - 360px)", minHeight: 480, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
       <ReactFlowProvider>
@@ -251,6 +325,9 @@ export default function FlowCanvas({
           reorganizeLabel={t("medallion.flowWorkspace.node.reorganize")} dropHint={t("medallion.flowWorkspace.dnd.dropHint")}
           onRunFlow={readOnly ? undefined : onRunFlow} runFlowLabel={t("medallion.flowWorkspace.node.runFlow")}
           onOpenParams={readOnly ? undefined : onOpenParams} paramsLabel={t("medallion.flowWorkspace.paramsModal.toolbarButton")}
+          connectable={!readOnly} onConnectNodes={readOnly ? undefined : onCreateEdge}
+          onEdgeClick={readOnly ? undefined : handleEdgeClick} onNodeContextMenu={readOnly ? undefined : handleNodeContextMenu}
+          onValidateFlow={readOnly ? undefined : onValidateFlow} validateLabel={t("medallion.flowWorkspace.node.validate")}
         />
       </ReactFlowProvider>
     </div>

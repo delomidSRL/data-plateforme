@@ -24,7 +24,7 @@ from app.models.medallion import DatasetOrigin, MedallionDataset, MedallionLayer
 from app.models.project_file import ProjectFile
 from app.services import dbt_project as dbt_project_service
 from app.services import workspace
-from app.services.medallion_crud import layer_rank
+from app.services.medallion_crud import _attach_dataset_to_canvas, layer_rank
 
 # 01_unpacked_<name>/02_typed_<name> (§5 rewrite, Module 6 extension) are rendered FROM a
 # PayloadStructuration contract, not from any MedallionDataset — a human edit to one of these
@@ -249,6 +249,12 @@ def sync(db: Session, project: MedallionProject) -> SyncResult:
             )
             db.add(ds)
             db.flush()
+            # Module 21 — correctif pré-recette : un dataset créé depuis l'onglet Code (fichier
+            # .sql ajouté sans jamais passer par le formulaire visuel) prenait layer_id/flow_id
+            # NULL et n'avait aucun FlowNode — invisible dans tous les canvas, même le canvas par
+            # défaut de sa couche. Même attache que medallion_crud.create_dataset_internal
+            # (flow_hint=None : pas de canvas actif connu depuis ce chemin de synchronisation).
+            _attach_dataset_to_canvas(db, project, ds, None)
             pf.dataset_id = ds.id
             by_id[ds.id] = ds
     db.flush()

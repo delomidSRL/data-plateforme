@@ -234,10 +234,12 @@ def generate_project_files(
     gold_ml = [d for d in gold if d.transform_type == TransformType.python]
 
     # Module 21 étape 4 §10 — `ds.layer_id` (posé par l'Étape 1 pour les datasets déjà
-    # existants au moment du backfill, ou par flow_crud.move_dataset_to_canvas depuis) prime ;
-    # un dataset créé depuis (create_dataset_internal/workspace_sync ne posent jamais ce champ)
-    # retombe sur la première ProjectLayer du même rôle (ordre `position`) — sans ambiguïté
-    # pour tout projet à une seule couche par rôle (le cas de 100% des projets aujourd'hui).
+    # existants au moment du backfill, par medallion_crud._attach_dataset_to_canvas pour tout
+    # dataset créé depuis — create_dataset_internal et, depuis le correctif pré-recette,
+    # workspace_sync aussi — ou par flow_crud.move_dataset_to_canvas) prime ; seul un dataset
+    # jamais passé par l'un de ces chemins (fixture de test construite à la main) retombe sur
+    # la première ProjectLayer du même rôle (ordre `position`) — sans ambiguïté pour tout projet
+    # à une seule couche par rôle (le cas de 100% des projets aujourd'hui).
     project_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position, ProjectLayer.id).all()
     layers_by_id = {layer.id: layer for layer in project_layers}
     default_layer_by_role: dict[MedallionLayer, ProjectLayer] = {}

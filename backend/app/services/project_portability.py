@@ -225,6 +225,33 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
         background_tasks, db, current_user,
     )
 
+    if bundle.layers:
+        # Module 21 correctif pré-recette, point 1 — create_project_fn now also bootstraps a
+        # default Bronze/Silver/Gold scaffold (flow_bootstrap.bootstrap_project) on every new
+        # project, this one included. When the bundle carries its OWN connections/layers/flows
+        # (any export taken after that point 1 shipped), that scaffold is just a placeholder
+        # about to be superseded by the real thing below — cleared first so e.g. the bundle's
+        # own "Bronze" layer/canvas doesn't collide with the bootstrap's identically-named one
+        # (IntegrityError on project_layers' unique (project_id, name), or on flows' partial
+        # unique index for project_master/layer_master). FlowNode deleted before Flow — a single
+        # bulk DELETE on `flows` can't rely on ON DELETE CASCADE to clear OTHER flows' nodes
+        # that reference one of the deleted rows via ref_flow_id (that FK has no ondelete: the
+        # bootstrap's project_master/layer_master nodes reference its own layer_master/child,
+        # all three being deleted in the same statement). Then layers, then connections — FK
+        # order again (ProjectLayer.target_connection_id has no ondelete, so a connection still
+        # targeted by a live layer can't be deleted first). A bundle with no layers at all (an
+        # export taken before Module 21 étape 1) leaves the scaffold as-is — nothing in it would
+        # be touched by _materialize_bundle_flows anyway (every one of its loops is bundle-driven).
+        scaffold_flow_ids = [f.id for f in db.query(Flow.id).filter(Flow.project_id == project.id).all()]
+        if scaffold_flow_ids:
+            db.query(FlowNode).filter(FlowNode.flow_id.in_(scaffold_flow_ids)).delete(synchronize_session=False)
+            db.query(FlowEdge).filter(FlowEdge.flow_id.in_(scaffold_flow_ids)).delete(synchronize_session=False)
+            db.query(FlowParam).filter(FlowParam.flow_id.in_(scaffold_flow_ids)).delete(synchronize_session=False)
+            db.query(Flow).filter(Flow.id.in_(scaffold_flow_ids)).delete(synchronize_session=False)
+        db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).delete(synchronize_session=False)
+        db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).delete(synchronize_session=False)
+        db.flush()
+
     # Flow-copy feature — same physical-warehouse-collision risk a brand-new project is just
     # as exposed to as the "copy into an existing project" path (see
     # _check_cross_project_table_collisions): a fresh project's user-chosen warehouse can
@@ -633,7 +660,7 @@ def _materialize_bundle_datasets(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Importez d'abord le fichier source pour '{hint.target_table}' (onglet Imports de fichiers) avant de terminer la copie.",
                 )
-            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, source_id=warehouse_source_id, source_object=f"{fi.target_schema}.{fi.target_table}"))
+            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, source_id=warehouse_source_id, source_object=f"{fi.target_schema}.{fi.target_table}"), attach_to_canvas=False)
             db.flush()
             local_to_real[ds.local_id] = dataset.id
 
@@ -646,7 +673,7 @@ def _materialize_bundle_datasets(
                 db.add(PayloadStructuration(dataset_id=dataset.id, column_mapping=column_mapping, contract_hash=payload_structure.canonical_contract(column_mapping)))
         else:
             upstream_ids = [local_to_real[u] for u in ds.upstream_local_ids if u in local_to_real]
-            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, upstream_dataset_ids=upstream_ids))
+            dataset = medallion_crud.create_dataset_internal(db, project, _dataset_payload(ds, upstream_dataset_ids=upstream_ids), attach_to_canvas=False)
             db.flush()
             local_to_real[ds.local_id] = dataset.id
 

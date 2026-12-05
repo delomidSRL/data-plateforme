@@ -1,7 +1,8 @@
 # État d'implémentation — Data Plateforme by Delomid IT (dépôt `dataplatformev2`)
 
-> Établie le 2026-11-14, mise à jour le 2026-12-05 (Module 21 étapes 9-10) à partir du code et de
-> l'historique Git (191 commits, 2026-09-16 → 2026-12-03).
+> Établie le 2026-11-14, mise à jour le 2026-12-05 (Module 21 — correctif pré-recette, points 1-5
+> + tâches de fin de correctif) à partir du code et de l'historique Git (191 commits,
+> 2026-09-16 → 2026-12-03).
 > Dernières images publiées : **backend 1.15.62 / frontend 1.15.67** (Docker Hub).
 > Sert de référence commune entre les sessions Claude (chat) et Claude Code — voir aussi
 > `CLAUDE.md` à la racine, qui pointe ici et vers les specs `module-*.md`.
@@ -190,6 +191,10 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   (tâches, durées, logs, « Clear » qui relance nativement une tâche et son aval) à la place.
   La supervision de cette étape se limite donc à ce qu'Airflow ne peut pas montrer : l'arbre
   inter-projets (domaine → projet, dans `DomainDetail.jsx`) et la reprise elle-même.
+  **Corrigé le 05/12 par le correctif pré-recette, points 4-5** (voir plus haut) : `node_task_map`
+  préfixe désormais correctement ses task_ids pour un projet en mode flux, et l'arbre couche→canvas
+  (jusqu'au dataset, pas jusqu'à la tâche Airflow brute) est bien reconstruit dans `RunsTab.jsx`/
+  `DomainDetail.jsx` via `RunDetailTree.jsx`.
 - Module 21 étape 9 (05/12) — trois adaptations assumées (documentées dans le plan plutôt que
   contournées par une refonte) : (1) politique de sauvegarde posée **par import** uniquement
   (4 colonnes sur `FileImport`), pas par couche bronze — `FileImport` n'a pas de `project_id` ;
@@ -230,6 +235,87 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   destination plutôt qu'à celle déclarée par leur propre `layer_name` — `project` peut être le
   projet source lui-même (copie intra-projet, vers une autre couche) ; UI : `CopyCanvasModal.jsx`
   (menu contextuel « Copier vers… » de `FlowWorkspace.jsx`, sur un canvas enfant).
+- Module 21 — **correctif pré-recette** (05/12), cinq points avant recette + une passe de fin de
+  correctif, aucun commit avant celui-ci (toute cette section porte sur du code non committé
+  jusqu'à maintenant) :
+  - **Point 1** — tout nouveau projet reçoit désormais, dans la même transaction que sa création,
+    la structure Module 21 complète (`services/flow_bootstrap.bootstrap_project`, appelée depuis
+    `routes/medallion.py::create_project`) : connexions `WAREHOUSE`/`OBJECT_STORE`, 3
+    `ProjectLayer` Bronze/Silver/Gold, un canvas enfant + un Master Flow par couche, un Master
+    Flow projet Bronze→Silver→Gold — construite en `db.add()` directs (jamais via
+    `services.flow_crud`, qui basculerait `orchestration_mode` à `flows` sur un projet qui vient
+    de naître), même structure que le backfill de la migration `a7c4e9b21d35`. `orchestration_mode`
+    reste `legacy` : rien d'observable ne change pour un projet qui n'édite jamais sa structure de
+    flux. `medallion_crud._attach_dataset_to_canvas` (nouvelle fonction canonique) rattache tout
+    dataset créé par une route existante à son canvas actif ou au canvas par défaut de sa couche
+    (`flow_bootstrap.default_canvas_for_role` — couche la mieux classée par `position`, plus
+    ancien canvas enfant, créé à la volée si la couche n'en a aucun) ; appelée par
+    `create_dataset_internal` ET, depuis la passe de fin de correctif ci-dessous,
+    `workspace_sync.sync()`. Vérifié par `backend/tests/test_flow_bootstrap.py` (appelle le vrai
+    `create_project`).
+  - **Point 2** — écran « Connexions et couches » (`frontend/.../ConnectionsLayersTab.jsx`, nouveau
+    fichier) : le backend (CRUD connexions/couches, test de connexion, mapping prod, S3 réservé au
+    rôle bronze) existait déjà entièrement depuis l'étape 2 — ce point n'ajoute que l'écran
+    (déclarer/tester/supprimer/**modifier** une connexion, créer/renommer/réordonner/retargeter/
+    supprimer une couche).
+  - **Point 3** — `FlowCanvas.jsx` devient un graphe réellement éditable (jusque-là affichage +
+    navigation seulement) : créer une arête par glisser-déposer entre ports (`Handle` visible
+    seulement sur un canvas interactif, `data.connectable`), supprimer une arête ou un nœud,
+    détacher un nœud FLOW, déplacer un nœud DATASET propriétaire vers un autre canvas enfant de
+    même rôle de couche (`MoveNodeToCanvasModal.jsx` → `flow_crud.move_dataset_to_canvas`,
+    backend déjà existant), valider le flux (`FlowValidateModal.jsx`, messages déjà en français
+    complet côté `flow_crud.validate_flow`). Toute mutation recharge le graphe actif au complet
+    (`FlowWorkspace.jsx::reloadActiveGraph`) — pas de diff incrémental côté client.
+  - **Point 4** — correction d'un écart déjà documenté ci-dessus (note de l'étape 8) : pour un
+    projet `orchestration_mode='flows'`, le task_id Airflow réel d'un dataset est désormais imbriqué
+    dans deux `TaskGroup` (`"{layer_safe}.{canvas_safe}.{nom}"`, cf. `dag_flows.py.j2`), alors que
+    `run_scope.compute_full_scope`/`compute_run_scope` construisaient encore des noms plats
+    (`dbt_run_silver`/`ingest_bronze_x`). Nouveau `dag_render.flow_task_group_prefix_map` (partagé
+    avec le point 5 via `_resolve_canvas_groups`, pour qu'un éventuel futur changement de
+    résolution couche/canvas ne puisse pas faire diverger les deux) donne ce préfixe par
+    `dataset_id` ; `run_scope.py` le reçoit comme `task_prefixes` (`{}` pour tout projet legacy —
+    comportement 100% inchangé) et l'applique aux task_ids silver/gold (un seul `run_dbt` par
+    canvas, plus `dbt_run_silver`/`dbt_run_gold` qui n'existe que dans un DAG legacy). Vérifié par
+    `backend/tests/test_run_scope_flows_prefix.py` (graphe réel, task_ids attendus retrouvés
+    nichés dans les bons blocs `TaskGroup` du DAG rendu) et par un nouveau passage de
+    `test_dag_byte_identical.py` (zéro régression sur un projet legacy).
+  - **Point 5** — état en direct des nœuds dans un canvas ouvert, et arbre/Gantt des runs jusqu'au
+    niveau couche/canvas. Canvas : `FlowCanvas.jsx`/`FlowNodeWidget.jsx` affichent un
+    `RunStatusDot` par nœud (même convention visuelle que `RunButton.jsx` : spinner orange en
+    cours, vert succès, rouge échec + message en `title`) ; `FlowWorkspace.jsx` poll
+    `.../node-status` par `flowId` du seul onglet VISIBLE (pas d'onglets en arrière-plan), avec une
+    « découverte » best-effort au premier affichage d'un onglet (retrouve le run project-wide le
+    plus récent non terminal si aucun run n'a été déclenché depuis cette session). Arbre/Gantt :
+    nouveau `dag_render.flow_node_grouping_map` (même résolution couche/canvas que le point 4,
+    `{}` pour legacy) exposé par `GET .../node-status` (`RunNodeStatusEntry` gagne `started_at`/
+    `finished_at`/`layer_id`/`layer_name`/`canvas_id`/`canvas_name`, tous optionnels — compat
+    ascendante totale) ; composant partagé `frontend/.../RunDetailTree.jsx` (polling, agrégation de
+    statut par groupe, barre de Gantt inline sans librairie) réutilisé par `RunsTab.jsx` (un
+    `MedallionRun` de projet, ligne dépliable) et `DomainDetail.jsx` (le `MedallionRun` réel d'un
+    sous-projet piloté par un run de domaine, via `FlowNodeRun.medallion_run_id`, chargé à la
+    demande au premier dépli pour ne jamais fetcher les datasets de tous les projets d'un domaine
+    d'un coup). Referme la limitation documentée à l'étape 8 (« l'arbre couche→canvas et le Gantt
+    au niveau tâche ne sont PAS reconstruits ») — voir §5 pour la mise à jour de cette note.
+  - **Fin de correctif** — quatre tâches supplémentaires avant recette : (1) tous les fichiers
+    passés par erreur en CRLF repassés en LF + `.gitattributes` (`* text=auto eol=lf`) à la racine,
+    pour que `git diff --stat` ne montre plus jamais que de vrais changements ; (2) un dataset créé
+    depuis l'onglet Code (fichier `.sql` ajouté sans passer par le formulaire visuel) prenait
+    `layer_id`/`flow_id` NULL et n'avait aucun `FlowNode` — invisible dans tout canvas, même celui
+    par défaut de sa couche ; `workspace_sync.sync()` appelle désormais aussi
+    `_attach_dataset_to_canvas` pour chaque nouveau dataset découvert (jamais pour un dataset déjà
+    existant, afin de ne jamais contredire un retrait explicite de canvas par l'utilisateur) —
+    vérifié par `backend/tests/test_workspace_sync_canvas_attach.py` ; (3) le point 5 ci-dessus
+    (développé en deux temps, d'abord le statut en direct dans le canvas suite à un retour direct
+    de l'utilisateur, puis l'arbre/Gantt) ; (4) modification d'une connexion déclarée
+    (`ConnectionsLayersTab.jsx` — le `PATCH /{pid}/connections/{cid}` et `medallionApi.
+    updateConnection` existaient déjà depuis l'étape 2, seule l'UI manquait) : le `<select>` de
+    source de remplacement n'offre que des sources dont le type dérive le même `kind` que la
+    connexion actuelle, puisque `ProjectConnectionUpdate` ne touche jamais `kind` lui-même — un
+    changement de source qui changerait aussi le `kind` réel (ex. warehouse → S3) n'est donc pas
+    permis par cet écran (compromis délibéré, voir §5).
+  - Démo bout-en-bout sur un vrai Airflow (projet en mode flux + domaine à 3 projets avec échec
+    forcé et reprise) **pas encore effectuée** au moment de cette mise à jour — condition posée
+    par l'utilisateur avant toute publication d'image Docker pour ce correctif.
 
 ## 5. Écarts / dettes repérées
 
@@ -246,14 +332,16 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   pour une partie des projets, révélant ce point — zéro régression de contenu, diff confirmé
   comme un pur réordonnancement). Pas corrigé ici (hors périmètre de l'étape 1 du Module 21) ;
   un futur `.order_by(MedallionDataset.id)` sur ces deux requêtes le fermerait définitivement.
-- `run_scope.compute_full_scope`/`compute_run_scope` (statut par nœud, Bouton RUN du canvas)
-  construisent `node_task_map` avec les noms de tâches **legacy**
-  (`dbt_run_silver`/`dbt_run_gold`/`ingest_bronze_<nom>`) — ne correspond pas aux task_ids réels
-  d'un DAG `orchestration_mode='flows'` (`dag_flows.py.j2`, Module 21 étape 4 : `run_dbt` imbriqué
-  dans un TaskGroup par couche puis par canvas). `GET /runs/{id}/node-status` ne résout donc pas
-  correctement les nœuds silver/gold d'un projet en mode flux — préexistant, découvert en
-  préparant l'étape 8, pas corrigé (voir sa note sur la décision de ne pas reconstruire l'arbre
-  couche/canvas/tâche dans notre UI pour cette raison).
+- ~~`run_scope.compute_full_scope`/`compute_run_scope` (statut par nœud, Bouton RUN du canvas)
+  construisent `node_task_map` avec les noms de tâches legacy, ne correspondant pas aux task_ids
+  réels d'un DAG `orchestration_mode='flows'`~~ — résolu le 05/12 (correctif pré-recette, point 4) :
+  voir §4, `dag_render.flow_task_group_prefix_map` + `run_scope.task_prefixes`.
+- Correctif pré-recette, point 4 (Task 4 "modification d'une connexion") — `ConnectionsLayersTab`
+  ne permet de remplacer la source d'une connexion que par une autre source de même `kind` dérivé
+  (`ProjectConnectionUpdate` n'a pas de champ `kind`, donc rien ne le recalculerait si la source
+  changeait de famille) ; changer le `kind` réel d'une connexion déjà utilisée par une couche
+  nécessite aujourd'hui de la supprimer et d'en déclarer une nouvelle. Pas corrigé (compromis
+  délibéré plutôt qu'un changement de schéma hors du périmètre demandé).
 - Module 21 étape 10 — restaurer une version (`version_restore._reconcile_flows`) ou importer un
   bundle de portabilité dont la structure de flux a changé depuis (couche/canvas renommé ou
   supprimé puis recréé) **supprime et recrée** les lignes `FlowNode`/`FlowEdge`/`FlowParam` non
