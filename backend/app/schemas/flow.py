@@ -149,6 +149,9 @@ class FlowUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = None
     position_json: dict | None = None
+    # Module 21 étape 7 §a — cron sur un Master Flow projet HORS domaine ; n'a de sens que pour
+    # scope=project_master, rejeté par la route sinon (voir medallion_flows.py::update_flow).
+    schedule: str | None = None
 
 
 class FlowOut(BaseModel):
@@ -162,6 +165,7 @@ class FlowOut(BaseModel):
     name: str
     description: str | None = None
     position_json: dict | None = None
+    schedule: str | None = None
     created_at: datetime
     updated_at: datetime
 

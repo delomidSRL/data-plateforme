@@ -232,6 +232,9 @@
     "reimport": "Opnieuw importeren",
     "reimporting": "Bezig met opnieuw importeren…",
     "open": "Openen",
+    "modify": "Wijzigen",
+    "duplicate": "Dupliceren",
+    "duplicateFailed": "Dupliceren mislukt.",
     "deleteFailed": "Verwijderen mislukt.",
     "deletedToast": "Import verwijderd.",
     "dropTableConfirm": "Ook de tabel {{schema}}.{{table}} verwijderen?",
@@ -335,12 +338,19 @@
       "writeModeAppend": "Toevoegen",
       "cancel": "Annuleren",
       "validate": "Schema valideren",
+      "saveOnly": "Opslaan",
+      "saved": "Import bijgewerkt.",
       "validateFailed": "Validatie mislukt.",
       "invalidColumn": "Ongeldige of dubbele kolomnaam.",
       "run": "Import starten",
       "running": "Bezig met importeren…",
       "runFailed": "Starten mislukt.",
-      "castErrorsWarning": "{{count}} waarde(n) niet geconverteerd voor “{{column}}”"
+      "castErrorsWarning": "{{count}} waarde(n) niet geconverteerd voor “{{column}}”",
+      "backupEnabled": "Bij elke succesvolle import een kopie bewaren",
+      "backupConnection": "Backupverbinding (MinIO)",
+      "backupConnectionChoose": "Kies een verbinding…",
+      "backupPrefix": "Prefix / map",
+      "backupRetention": "Retentie (aantal kopieën)"
     }
   },
   "watches": {
@@ -403,7 +413,19 @@
       "stableDelay": "Stabiliteitsvertraging (seconden)",
       "controlSuffix": "Achtervoegsel controlebestand",
       "writeMode": "Schrijfmodus (overgenomen van de import)",
+      "postProcess": "Wat gebeurt er met het bronbestand na een succesvolle import",
+      "postProcessKeep": "Bewaren",
+      "postProcessMove": "Verplaatsen",
+      "postProcessDelete": "Verwijderen",
+      "postProcessDeleteHint": "Het bronbestand wordt alleen verwijderd na een succesvolle import — nooit na een mislukte.",
       "triggerPipelineRun": "Pipeline automatisch opnieuw starten (dev-omgeving) na elke succesvolle import",
+      "relaunchTarget": "Doel van de herstart",
+      "relaunchTargetProject": "Project",
+      "relaunchTargetFlow": "Flow",
+      "relaunchTargetDomain": "Domein",
+      "relaunchTargetProjectHint": "Herstart het project dat automatisch is afgeleid van de import ({{name}}).",
+      "relaunchTargetChoose": "Kiezen…",
+      "relaunchAllowProd": "Herstart in productie toestaan voor dit domein",
       "test": "Testen",
       "testing": "Testen…",
       "testFailed": "Test mislukt.",
@@ -742,6 +764,9 @@
       "hint": "Ontvangt een e-mail bij elk automatisch gedetecteerd/geïmporteerd bestand en elke automatische pipeline-herstart door een bewaking op dit project.",
       "saved": "Alarmadres opgeslagen."
     },
+    "masterFlowSchedule": {
+      "label": "Planning van de Master Flow"
+    },
     "noProjects": "Geen medallion-projecten.",
     "folders": {
       "new": "Nieuwe map",
@@ -796,7 +821,16 @@
         "noEdges": "Geen afhankelijkheid gedefinieerd — alle gekoppelde projecten starten parallel.",
         "edgeFrom": "Van",
         "edgeTo": "Naar",
-        "addEdge": "Toevoegen"
+        "addEdge": "Toevoegen",
+        "resume": "Hervatten",
+        "resumeStarted": "Hervatting gestart.",
+        "resumeBlocked": {
+          "not_failed": "Alleen een mislukte run kan worden hervat.",
+          "not_latest_attempt": "Er bestaat al een recentere poging.",
+          "version_drifted": "Een project is sindsdien opnieuw gedeployed — start in plaats daarvan een volledige run."
+        },
+        "attempt": "Poging {{n}}",
+        "viewInAirflow": "Bekijken in Airflow"
       },
       "runState": {
         "queued": "in wachtrij",
@@ -1078,9 +1112,19 @@
         "openNewTab": "Openen in nieuw tabblad",
         "rename": "Hernoemen",
         "duplicate": "Dupliceren",
+        "copyTo": "Kopiëren naar…",
         "delete": "Verwijderen",
         "newCanvas": "Nieuw canvas",
         "duplicated": "Flow gedupliceerd."
+      },
+      "copyCanvas": {
+        "title": "\"{{name}}\" kopiëren naar…",
+        "toLayer": "Naar een andere laag van dit project",
+        "toProject": "Naar een ander project",
+        "chooseLayer": "Kies een laag…",
+        "copy": "Kopiëren",
+        "copying": "Kopiëren…",
+        "copied": "Canvas gekopieerd."
       },
       "newCanvasModal": {
         "title": "Nieuw canvas — {{layer}}",
@@ -1274,7 +1318,10 @@
       "fileImportFailed": "Dit bestand kon niet worden geïmporteerd.",
       "creating": "Aanmaken…",
       "createProject": "Project aanmaken",
-      "commitFailed": "Kan het geïmporteerde project niet aanmaken."
+      "commitFailed": "Kan het geïmporteerde project niet aanmaken.",
+      "connectionMappingTitle": "Verbindingen opnieuw koppelen",
+      "connectionAlias": "{{alias}} ({{kind}})",
+      "connectionChoose": "Kies een verbinding…"
     },
     "runs": {
       "runNow": "Nu uitvoeren",
@@ -1293,6 +1340,7 @@
       "backfillTriggered": "Backfill gestart.",
       "runTriggered": "Uitvoering gestart.",
       "triggerFailed": "Starten mislukt.",
+      "viewInAirflow": "Airflow",
       "state": { "queued": "In wachtrij", "running": "Actief", "success": "Geslaagd", "failed": "Mislukt" }
     },
     "readOnly": {

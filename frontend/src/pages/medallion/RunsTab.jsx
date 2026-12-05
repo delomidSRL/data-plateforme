@@ -106,7 +106,14 @@ export default function RunsTab({ project, readOnly = false, environment = "dev"
             {!loading && runs.length === 0 && <tr><td colSpan={5} style={{ textAlign: "center", color: "var(--text-muted)" }}>{t("medallion.runs.noRuns")}</td></tr>}
             {runs.map((r) => (
               <tr key={r.id}>
-                <td><Badge tone={STATE_TONE[r.state]}>{STATE_LABEL[r.state]}</Badge></td>
+                <td style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Badge tone={STATE_TONE[r.state]}>{STATE_LABEL[r.state]}</Badge>
+                  {r.logs_url && (
+                    <a href={r.logs_url} target="_blank" rel="noreferrer" className="link" style={{ fontSize: 11.5, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
+                      {Icon.externalLink({ width: 12, height: 12 })} {t("medallion.runs.viewInAirflow")}
+                    </a>
+                  )}
+                </td>
                 <td style={{ fontFamily: "var(--font-m)", fontSize: 12 }}>{r.started_at ? new Date(r.started_at).toLocaleString(i18n.language) : "—"}</td>
                 <td style={{ fontFamily: "var(--font-m)", fontSize: 12 }}>{duration(r.started_at, r.finished_at)}</td>
                 <td style={{ fontSize: 12.5 }}>

@@ -4,7 +4,9 @@ import { Modal } from "../../components/ui/Modal.jsx";
 import { Button } from "../../components/ui/Button.jsx";
 import { Icon } from "../../components/icons.jsx";
 import * as medallionApi from "../../api/medallion.js";
+import * as sourcesApi from "../../api/sources.js";
 import BundleConflictResolver from "./BundleConflictResolver.jsx";
+import ConnectionMappingFields from "./ConnectionMappingFields.jsx";
 
 // Flow-copy feature — destination picker for "Copier vers un projet existant", modeled on
 // MoveProjectModal.jsx. Builds the flow's bundle (GET .../export?dataset_ids=...) only once a
@@ -13,22 +15,30 @@ import BundleConflictResolver from "./BundleConflictResolver.jsx";
 // check — see project_portability.py) now carries a structured `conflicts` list
 // (err.detail.conflicts) — handed to BundleConflictResolver so the user can rename in place
 // and retry, instead of just reading a dead-end sentence and leaving to fix it by hand.
+//
+// Module 21 étape 10 — the bundle built here can now carry a canvas's own connections/layers/
+// flow along (when the selected datasets happen to live on one — see
+// project_portability.build_export_bundle). Any bundle.connections alias NOT already declared
+// on the target project needs a `connection_mapping` entry before committing — `mappingState`
+// (set once the target is chosen) holds that reconnection step; `null` connections means "not
+// checked yet", `[]` means "nothing to ask", skipping straight to commit.
 export default function CopyFlowToExistingProjectModal({ sourceProjectId, flowDatasetIds, onClose, onCopied }) {
   const { t } = useTranslation();
   const [projects, setProjects] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [conflictState, setConflictState] = useState(null); // { conflicts, bundle, targetProjectId }
+  const [mappingState, setMappingState] = useState(null); // { bundle, targetProjectId, connections, mapping, sources }
 
   useEffect(() => {
     medallionApi.listProjects().then((all) => setProjects(all.filter((p) => p.id !== sourceProjectId))).catch(() => setProjects([]));
   }, [sourceProjectId]);
 
-  const commit = async (targetProjectId, bundle) => {
+  const commit = async (targetProjectId, bundle, connectionMapping = {}) => {
     setBusy(true);
     setError("");
     try {
-      const target = await medallionApi.copyFlowIntoProject(targetProjectId, bundle);
+      const target = await medallionApi.copyFlowIntoProject(targetProjectId, bundle, connectionMapping);
       onCopied(target);
     } catch (err) {
       if (err.status === 409 && err.detail?.conflicts?.length) {
@@ -45,7 +55,19 @@ export default function CopyFlowToExistingProjectModal({ sourceProjectId, flowDa
     setError("");
     try {
       const bundle = await medallionApi.exportFlowBundle(sourceProjectId, flowDatasetIds);
-      await commit(targetProjectId, bundle);
+      if (bundle.connections.length === 0) {
+        await commit(targetProjectId, bundle);
+        return;
+      }
+      const [targetConnections, allSources] = await Promise.all([medallionApi.listConnections(targetProjectId), sourcesApi.listSources()]);
+      const existingAliases = new Set(targetConnections.map((c) => c.alias));
+      const missing = bundle.connections.filter((c) => !existingAliases.has(c.alias));
+      if (missing.length === 0) {
+        await commit(targetProjectId, bundle);
+        return;
+      }
+      setMappingState({ bundle, targetProjectId, connections: missing, mapping: {}, sources: allSources });
+      setBusy(false);
     } catch (err) {
       setError(err.message || t("medallion.flowCopy.copyFailed"));
       setBusy(false);
@@ -58,8 +80,27 @@ export default function CopyFlowToExistingProjectModal({ sourceProjectId, flowDa
         <BundleConflictResolver
           conflicts={conflictState.conflicts} bundle={conflictState.bundle}
           onCancel={() => setConflictState(null)}
-          onResolved={(newBundle) => { const { targetProjectId } = conflictState; setConflictState(null); commit(targetProjectId, newBundle); }}
+          onResolved={(newBundle) => { const { targetProjectId } = conflictState; setConflictState(null); commit(targetProjectId, newBundle, mappingState?.mapping); }}
         />
+      </Modal>
+    );
+  }
+
+  if (mappingState) {
+    const mappingValid = mappingState.connections.every((c) => mappingState.mapping[c.alias]);
+    return (
+      <Modal title={t("medallion.importWizard.connectionMappingTitle")} onClose={onClose} maxWidth={440}>
+        {error && <div className="error-banner">{Icon.warn()}<span>{error}</span></div>}
+        <ConnectionMappingFields
+          connections={mappingState.connections} sources={mappingState.sources} mapping={mappingState.mapping}
+          onChange={(alias, sourceId) => setMappingState((s) => ({ ...s, mapping: { ...s.mapping, [alias]: sourceId } }))}
+        />
+        <div className="modal-actions">
+          <Button type="button" variant="ghost" onClick={() => setMappingState(null)} disabled={busy}>{t("common.cancel")}</Button>
+          <Button type="button" disabled={!mappingValid || busy} onClick={() => commit(mappingState.targetProjectId, mappingState.bundle, mappingState.mapping)}>
+            {busy ? t("medallion.importWizard.creating") : t("medallion.flowCopy.actionExisting")}
+          </Button>
+        </div>
       </Modal>
     );
   }

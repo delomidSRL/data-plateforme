@@ -5,15 +5,44 @@ import { Input } from "../../components/ui/Input.jsx";
 import { Icon } from "../../components/icons.jsx";
 import * as medallionApi from "../../api/medallion.js";
 
-const key = (c) => `${c.layer}/${c.name}`;
+const key = (c) => (c.kind && c.kind !== "dataset" ? `${c.kind}/${c.name}` : `${c.layer}/${c.name}`);
 
-// Flow-copy feature — shared by CopyFlowToExistingProjectModal and ImportProjectWizard: a 409
-// collision (err.detail.conflicts, see project_portability._check_name_collisions/
-// _check_cross_project_table_collisions) lands here instead of being a dead-end sentence. One
-// text input per conflicting (layer, name); applied sequentially against
-// medallionApi.renameBundleDataset (each call's returned bundle feeds the next rename, since
-// a later conflict's SQL may itself have just been rewritten by an earlier one), then handed
-// back via onResolved so the caller retries its own commit call with the fixed-up bundle.
+// Module 21 étape 10 — une couche/un flux renommés en place, côté client : aucun SQL où les
+// réécrire (contrairement à un dataset — voir project_portability._check_name_collisions's own
+// docstring), donc pas besoin d'aller-retour serveur comme renameBundleDataset. `flow_nodes[].
+// ref_flow_name` est aussi mis à jour (un AUTRE flux du même bundle peut référencer celui qu'on
+// renomme par un nœud FLOW).
+function renameBundleLayer(bundle, oldName, newName) {
+  return {
+    ...bundle,
+    layers: bundle.layers.map((l) => (l.name === oldName ? { ...l, name: newName } : l)),
+    flows: bundle.flows.map((f) => (f.layer_name === oldName ? { ...f, layer_name: newName } : f)),
+  };
+}
+
+function renameBundleFlow(bundle, oldName, newName) {
+  return {
+    ...bundle,
+    flows: bundle.flows.map((f) => (f.name === oldName ? { ...f, name: newName } : f)),
+    flow_nodes: bundle.flow_nodes.map((n) => ({
+      ...n,
+      flow_name: n.flow_name === oldName ? newName : n.flow_name,
+      ref_flow_name: n.ref_flow_name === oldName ? newName : n.ref_flow_name,
+    })),
+    flow_edges: bundle.flow_edges.map((e) => (e.flow_name === oldName ? { ...e, flow_name: newName } : e)),
+    flow_params: bundle.flow_params.map((p) => (p.flow_name === oldName ? { ...p, flow_name: newName } : p)),
+  };
+}
+
+// Flow-copy feature — shared by CopyFlowToExistingProjectModal, CopyCanvasModal and
+// ImportProjectWizard: a 409 collision (err.detail.conflicts, see
+// project_portability._check_name_collisions/_check_cross_project_table_collisions) lands here
+// instead of being a dead-end sentence. One text input per conflict; a dataset conflict
+// (kind="dataset", the only kind absent from older callers) applies sequentially against
+// medallionApi.renameBundleDataset (each call's returned bundle feeds the next rename, since a
+// later conflict's SQL may itself have just been rewritten by an earlier one) — a layer/flow
+// conflict (Module 21 étape 10) renames in place, no server round-trip. Handed back via
+// onResolved so the caller retries its own commit call with the fixed-up bundle.
 export default function BundleConflictResolver({ conflicts, bundle, onResolved, onCancel }) {
   const { t } = useTranslation();
   const [names, setNames] = useState(() => Object.fromEntries(conflicts.map((c) => [key(c), ""])));
@@ -29,8 +58,14 @@ export default function BundleConflictResolver({ conflicts, bundle, onResolved, 
       let current = bundle;
       for (const c of conflicts) {
         const newName = names[key(c)].trim();
-        // eslint-disable-next-line no-await-in-loop -- each rename must build on the previous bundle's already-rewritten SQL
-        current = await medallionApi.renameBundleDataset(current, c.layer, c.name, newName);
+        if (c.kind === "layer") {
+          current = renameBundleLayer(current, c.name, newName);
+        } else if (c.kind === "flow") {
+          current = renameBundleFlow(current, c.name, newName);
+        } else {
+          // eslint-disable-next-line no-await-in-loop -- each rename must build on the previous bundle's already-rewritten SQL
+          current = await medallionApi.renameBundleDataset(current, c.layer, c.name, newName);
+        }
       }
       onResolved(current);
     } catch (err) {
@@ -48,7 +83,7 @@ export default function BundleConflictResolver({ conflicts, bundle, onResolved, 
         {conflicts.map((c) => (
           <div key={key(c)}>
             <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontFamily: "var(--font-m)", marginBottom: 4 }}>
-              {c.layer}/{c.name}
+              {c.kind && c.kind !== "dataset" ? `${c.kind}/${c.name}` : `${c.layer}/${c.name}`}
               {c.other_project ? ` — ${t("medallion.flowCopy.renameUsedBy", { project: c.other_project })}` : ""}
             </div>
             <Input

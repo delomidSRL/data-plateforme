@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal, engine
+from app.models.file_watch import FileWatch
 from app.models.flow import (
     Flow, FlowEdge, FlowNode, FlowNodeRun, FlowNodeRunState, FlowRun, FlowRunState,
     FlowRunTrigger, FlowScope, MedallionDomain,
@@ -36,7 +37,7 @@ from app.models.medallion import MedallionProject, MedallionRun, RunState
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.models.server import Environment
 from app.schemas.medallion import RunTriggerRequest
-from app.services import pipeline_trigger, run_status
+from app.services import cron, pipeline_trigger, run_status, scheduler, watch_notify
 
 logger = logging.getLogger("app.medallion")
 
@@ -135,9 +136,100 @@ def start_domain_run(
     return run
 
 
+def resume_eligibility(db: Session, run: FlowRun) -> tuple[bool, str | None]:
+    """Module 21 étape 8 §2 — partagé par `resume_domain_run` (lève si inéligible) et
+    `GET /{did}/runs/{run_id}` (expose `can_resume`/`resume_blocked_reason` sans dupliquer la
+    règle). Tout ou rien sur la dérive de version (`version_drifted`) : `resolved_version_id` est
+    un champ d'audit (étape 6) — mélanger dans un même arbre un nœud `success` qui ne correspond
+    plus à ce qui est réellement déployé aujourd'hui serait trompeur, donc on bloque toute la
+    reprise plutôt que de rejouer seulement ce nœud."""
+    if run.state != FlowRunState.failed:
+        return False, "not_failed"
+
+    root_id = run.root_run_id or run.id
+    latest = (
+        db.query(FlowRun)
+        .filter((FlowRun.id == root_id) | (FlowRun.root_run_id == root_id))
+        .order_by(FlowRun.id.desc())
+        .first()
+    )
+    if latest is not None and latest.id != run.id:
+        return False, "not_latest_attempt"
+
+    node_runs = db.query(FlowNodeRun).filter(FlowNodeRun.flow_run_id == run.id, FlowNodeRun.state == FlowNodeRunState.success).all()
+    nodes_by_id = {n.id: n for n in db.query(FlowNode).filter(FlowNode.id.in_([nr.node_id for nr in node_runs])).all()} if node_runs else {}
+    for nr in node_runs:
+        node = nodes_by_id.get(nr.node_id)
+        if node is None or node.ref_project_id is None:
+            continue
+        binding = (
+            db.query(ProjectEnvironmentBinding)
+            .filter(ProjectEnvironmentBinding.project_id == node.ref_project_id, ProjectEnvironmentBinding.environment == run.environment)
+            .first()
+        )
+        current_version_id = binding.active_version_id if binding is not None else None
+        if current_version_id != nr.resolved_version_id:
+            return False, "version_drifted"
+
+    return True, None
+
+
+def resume_domain_run(db: Session, run: FlowRun, *, triggered_by: int | None = None) -> FlowRun:
+    """« Reprendre » — clone l'état terminal de `run` dans un nouveau FlowRun lié (même chaîne
+    `root_run_id`) : les nœuds déjà `success` sont copiés tels quels (jamais redéclenchés), les
+    nœuds `failed`/`upstream_failed` redeviennent `pending`. Aucune autre logique ici — le tick
+    existant (`advance_active_runs`/`_advance_run`) détecte seul les nœuds nouvellement éligibles
+    au prochain passage et les déclenche normalement, exactement comme un run neuf."""
+    ok, reason = resume_eligibility(db, run)
+    if not ok:
+        messages = {
+            "not_failed": "Seul un run en échec peut être repris.",
+            "not_latest_attempt": "Une tentative plus récente existe déjà pour ce run.",
+            "version_drifted": "Un projet de ce run a été redéployé depuis — relancez un run complet.",
+        }
+        raise DomainOrchestratorError(reason, messages.get(reason, reason))
+
+    flow = db.get(Flow, run.flow_id)
+    active_count = (
+        db.query(FlowRun)
+        .filter(FlowRun.flow_id == flow.id, FlowRun.state.in_(_ACTIVE_FLOW_RUN_STATES))
+        .count()
+    )
+    domain = db.query(MedallionDomain).filter(MedallionDomain.id == flow.domain_id).first() if flow.domain_id is not None else None
+    if domain is not None and active_count >= domain.max_concurrent_runs:
+        raise DomainOrchestratorError("max_concurrent_runs", "Ce domaine a déjà atteint son nombre maximal de runs simultanés.")
+
+    new_run = FlowRun(
+        flow_id=run.flow_id, root_run_id=run.root_run_id or run.id, parent_run_id=run.id,
+        environment=run.environment, trigger=FlowRunTrigger.manual, triggered_by=triggered_by,
+        state=FlowRunState.running, started_at=_now(),
+    )
+    db.add(new_run)
+    db.flush()
+
+    for old_nr in db.query(FlowNodeRun).filter(FlowNodeRun.flow_run_id == run.id).all():
+        if old_nr.state == FlowNodeRunState.success:
+            db.add(FlowNodeRun(
+                flow_run_id=new_run.id, node_id=old_nr.node_id, state=FlowNodeRunState.success,
+                medallion_run_id=old_nr.medallion_run_id, resolved_version_id=old_nr.resolved_version_id,
+                attempt=old_nr.attempt, started_at=old_nr.started_at, finished_at=old_nr.finished_at,
+            ))
+        elif old_nr.state == FlowNodeRunState.failed:
+            db.add(FlowNodeRun(flow_run_id=new_run.id, node_id=old_nr.node_id, state=FlowNodeRunState.pending, attempt=old_nr.attempt + 1))
+        else:  # upstream_failed — jamais réellement tenté, pas une nouvelle tentative
+            db.add(FlowNodeRun(flow_run_id=new_run.id, node_id=old_nr.node_id, state=FlowNodeRunState.pending, attempt=old_nr.attempt))
+
+    db.commit()
+    db.refresh(new_run)
+    return new_run
+
+
 def tick() -> int:
     """Boucle asyncio (app/main.py) — un seul passage, jamais plus d'une instance concurrente
-    (verrou consultatif Postgres), même patron que file_watch.poll_due_watches."""
+    (verrou consultatif Postgres), même patron que file_watch.poll_due_watches. Module 21
+    étape 7 — "le cron est évalué par l'orchestrateur" (spec §5 étape 7) : ce même passage
+    verrouillé avance aussi les runs planifiés (domaine ici, Master Flow projet via
+    `scheduler.tick_project_master_flows`), pas une boucle séparée."""
     settings = get_settings()
     lock_conn = engine.connect()
     try:
@@ -146,6 +238,8 @@ def tick() -> int:
             return 0
         db = SessionLocal()
         try:
+            check_domain_schedules(db)
+            scheduler.tick_project_master_flows(db)
             return advance_active_runs(db)
         finally:
             db.close()
@@ -155,6 +249,34 @@ def tick() -> int:
         except Exception:
             pass
         lock_conn.close()
+
+
+def check_domain_schedules(db: Session) -> int:
+    """Module 21 étape 7 §a — pour chaque domaine avec un `schedule`, démarre un run au dernier
+    créneau dû non encore traité (`last_scheduled_slot_at`). Un créneau manqué (backend éteint)
+    n'est jamais rattrapé en rafale — seul le dernier compte, même sémantique que
+    `file_watch.check_sla`. `last_scheduled_slot_at` n'avance qu'en cas de succès : un échec
+    transitoire (ex. max_concurrent_runs atteint) est retenté au tick suivant, dans le même
+    créneau, plutôt que silencieusement sauté."""
+    now = _now()
+    domains = db.query(MedallionDomain).filter(MedallionDomain.schedule.isnot(None)).all()
+    started = 0
+    for domain in domains:
+        slot = cron.last_cron_slot(domain.schedule, now)
+        if slot is None or (domain.last_scheduled_slot_at is not None and domain.last_scheduled_slot_at >= slot):
+            continue
+        try:
+            start_domain_run(db, domain, trigger=FlowRunTrigger.schedule)
+            domain.last_scheduled_slot_at = slot
+            db.commit()
+            started += 1
+        except DomainOrchestratorError as exc:
+            logger.info("domain orchestrator: cron du domaine %s pas encore déclenchable (%s)", domain.id, exc.message)
+            db.rollback()
+        except Exception:
+            logger.warning("domain orchestrator: échec du déclenchement planifié du domaine %s", domain.id, exc_info=True)
+            db.rollback()
+    return started
 
 
 def advance_active_runs(db: Session) -> int:
@@ -213,6 +335,18 @@ async def _advance_run(db: Session, run: FlowRun) -> None:
         run.state = overall
         run.finished_at = _now()
         db.commit()
+        # Module 21 étape 7 §c.11 — notification de fin pour une Watch ayant déclenché CE run
+        # de domaine. Transition "un seul coup" par construction (n'entre dans ce bloc qu'une
+        # fois, run.state==running devient faux ensuite) — pas de colonne de garde séparée
+        # nécessaire, à la différence du cas projet/flux (pipeline_finished_notified).
+        if run.triggered_by_watch_id is not None:
+            watch = db.get(FileWatch, run.triggered_by_watch_id)
+            domain = db.get(MedallionDomain, flow.domain_id) if flow.domain_id is not None else None
+            if watch is not None and domain is not None:
+                try:
+                    watch_notify.notify_watch_run_finished(db, watch, domain=domain, flow_run=run)
+                except Exception:
+                    logger.warning("domain orchestrator: notification de fin échouée pour le flow_run %s", run.id, exc_info=True)
 
 
 async def _poll_node(db: Session, node_run: FlowNodeRun) -> None:

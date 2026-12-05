@@ -232,6 +232,9 @@
     "reimport": "Re-import",
     "reimporting": "Re-importing…",
     "open": "Open",
+    "modify": "Modify",
+    "duplicate": "Duplicate",
+    "duplicateFailed": "Could not duplicate.",
     "deleteFailed": "Could not delete.",
     "deletedToast": "Import deleted.",
     "dropTableConfirm": "Also drop the {{schema}}.{{table}} table?",
@@ -335,12 +338,19 @@
       "writeModeAppend": "Append",
       "cancel": "Cancel",
       "validate": "Validate schema",
+      "saveOnly": "Save",
+      "saved": "Import updated.",
       "validateFailed": "Validation failed.",
       "invalidColumn": "Invalid or duplicate column name.",
       "run": "Run import",
       "running": "Importing…",
       "runFailed": "Could not start.",
-      "castErrorsWarning": "{{count}} value(s) not converted on “{{column}}”"
+      "castErrorsWarning": "{{count}} value(s) not converted on “{{column}}”",
+      "backupEnabled": "Back up a copy on every successful import",
+      "backupConnection": "Backup connection (MinIO)",
+      "backupConnectionChoose": "Choose a connection…",
+      "backupPrefix": "Prefix / folder",
+      "backupRetention": "Retention (number of copies)"
     }
   },
   "watches": {
@@ -403,7 +413,19 @@
       "stableDelay": "Stability delay (seconds)",
       "controlSuffix": "Control file suffix",
       "writeMode": "Write mode (inherited from the import)",
+      "postProcess": "What happens to the source file after a successful import",
+      "postProcessKeep": "Keep",
+      "postProcessMove": "Move",
+      "postProcessDelete": "Delete",
+      "postProcessDeleteHint": "The source file is deleted only after a successful import — never after a failure.",
       "triggerPipelineRun": "Automatically relaunch the pipeline (dev environment) after each successful import",
+      "relaunchTarget": "Relaunch target",
+      "relaunchTargetProject": "Project",
+      "relaunchTargetFlow": "Flow",
+      "relaunchTargetDomain": "Domain",
+      "relaunchTargetProjectHint": "Relaunches the project resolved automatically from the import ({{name}}).",
+      "relaunchTargetChoose": "Choose…",
+      "relaunchAllowProd": "Allow relaunching in production for this domain",
       "test": "Test",
       "testing": "Testing…",
       "testFailed": "Test failed.",
@@ -742,6 +764,9 @@
       "hint": "Receives an e-mail on every file automatically detected/imported and every automatic pipeline relaunch by a watch on this project.",
       "saved": "Alert address saved."
     },
+    "masterFlowSchedule": {
+      "label": "Master Flow schedule"
+    },
     "noProjects": "No medallion projects.",
     "folders": {
       "new": "New folder",
@@ -796,7 +821,16 @@
         "noEdges": "No dependency defined — every attached project starts in parallel.",
         "edgeFrom": "From",
         "edgeTo": "To",
-        "addEdge": "Add"
+        "addEdge": "Add",
+        "resume": "Resume",
+        "resumeStarted": "Resume started.",
+        "resumeBlocked": {
+          "not_failed": "Only a failed run can be resumed.",
+          "not_latest_attempt": "A more recent attempt already exists.",
+          "version_drifted": "A project has been redeployed since — launch a full run instead."
+        },
+        "attempt": "Attempt {{n}}",
+        "viewInAirflow": "View in Airflow"
       },
       "runState": {
         "queued": "queued",
@@ -1078,9 +1112,19 @@
         "openNewTab": "Open in a new tab",
         "rename": "Rename",
         "duplicate": "Duplicate",
+        "copyTo": "Copy to…",
         "delete": "Delete",
         "newCanvas": "New canvas",
         "duplicated": "Flow duplicated."
+      },
+      "copyCanvas": {
+        "title": "Copy \"{{name}}\" to…",
+        "toLayer": "To another layer of this project",
+        "toProject": "To another project",
+        "chooseLayer": "Choose a layer…",
+        "copy": "Copy",
+        "copying": "Copying…",
+        "copied": "Canvas copied."
       },
       "newCanvasModal": {
         "title": "New canvas — {{layer}}",
@@ -1274,7 +1318,10 @@
       "fileImportFailed": "This file failed to import.",
       "creating": "Creating…",
       "createProject": "Create project",
-      "commitFailed": "Could not create the imported project."
+      "commitFailed": "Could not create the imported project.",
+      "connectionMappingTitle": "Reconnect the connections",
+      "connectionAlias": "{{alias}} ({{kind}})",
+      "connectionChoose": "Choose a connection…"
     },
     "runs": {
       "runNow": "Run now",
@@ -1293,6 +1340,7 @@
       "backfillTriggered": "Backfill triggered.",
       "runTriggered": "Run triggered.",
       "triggerFailed": "Trigger failed.",
+      "viewInAirflow": "Airflow",
       "state": { "queued": "Queued", "running": "Running", "success": "Succeeded", "failed": "Failed" }
     },
     "readOnly": {

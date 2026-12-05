@@ -13,12 +13,22 @@ from app.models.medallion import MedallionDataset, MedallionProject, MedallionRu
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.schemas.medallion import RunTriggerRequest
 from app.services import airflow_api, airflow_instances, flow_params, payload_structure, run_scope
+from app.services.run_scope import RunScope
 
 
 class PipelineTriggerError(Exception):
     def __init__(self, message: str, status_code: int = 502):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _dag_run_url(base_url: str, dag_id: str) -> str:
+    """Module 21 étape 8 — colonne `MedallionRun.logs_url` posée ici, au seul endroit où chaque
+    run connaît encore son `base_url`/`dag_id` Airflow. Pointe vers la page du DAG (liste des
+    runs), pas un run précis : le format d'URL profond vers un run donné diffère selon la
+    version d'Airflow et n'a pas pu être vérifié de façon fiable ici — mieux vaut un lien stable
+    qui marche partout qu'un lien profond deviné qui casse."""
+    return f"{base_url.rstrip('/')}/dags/{dag_id}"
 
 
 def _resolve_binding_deploy_target(db: Session, project: MedallionProject, binding: ProjectEnvironmentBinding):
@@ -98,7 +108,7 @@ async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEn
 
         run = MedallionRun(
             project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
-            node_plan=node_plan,
+            node_plan=node_plan, logs_url=_dag_run_url(airflow_conf.base_url, binding.dag_id),
         )
         db.add(run)
         runs.append(run)
@@ -107,3 +117,61 @@ async def trigger_run(db: Session, project: MedallionProject, binding: ProjectEn
     for r in runs:
         db.refresh(r)
     return runs
+
+
+async def trigger_scoped_run(
+    db: Session, project: MedallionProject, scope: RunScope, binding: ProjectEnvironmentBinding,
+    params: dict[str, str] | None = None, trigger: str = "manual",
+) -> MedallionRun:
+    """Module 21 étape 7 — extrait de `app/api/routes/medallion.py::_trigger_scoped_run` (même
+    corps, `PipelineTriggerError` au lieu de `HTTPException`) pour être appelable hors contexte
+    HTTP : le scheduler domaine/Master Flow (`services/scheduler.py`) et la relance Watch -> flux
+    (`services/file_watch.py`) en ont besoin, tout comme `trigger_run` ci-dessus pour la relance
+    Watch -> projet. La route garde exactement le même comportement — elle devient un mince
+    wrapper qui traduit `PipelineTriggerError` en `HTTPException`, voir medallion.py.
+
+    Partagé par le bouton RUN d'un seul nœud et "Lancer la sélection" (plusieurs nœuds à la fois,
+    voir run_scope.merge_scopes), pour dev comme pour un binding prod (Module 20) — tout ce qui
+    suit le calcul du `RunScope` est identique dans tous les cas : dépause le DAG si besoin,
+    déclenche le dagRun borné via `scope.conf()`, et pose le node_plan qui alimente le statut par
+    nœud et l'historique. Tout est résolu depuis `binding`, jamais `project` directement — c'est
+    ce qui permet de cibler un binding non-home.
+
+    `params` (déjà résolu par l'appelant, None pour tout projet legacy) est fusionné dans
+    `conf["params"]` ; absent, `conf` ne porte jamais cette clé, donc dbt_run.py.j2/
+    ingest_bronze.py.j2/ml_transform.py.j2 ne prennent jamais leur branche "--vars"/"params" pour
+    un projet legacy — comportement runtime inchangé."""
+    target = _resolve_binding_deploy_target(db, project, binding)
+    airflow_conf = target.airflow
+    try:
+        dag = await airflow_api.get_dag(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id)
+        if dag is not None and dag.get("is_paused"):
+            await airflow_api.set_dag_paused(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, False)
+    except airflow_api.AirflowAPIError:
+        pass  # best-effort — if this fails, trigger_dag_run below surfaces its own clear error
+
+    conf = scope.conf()
+    resolved_params = None
+    if params is not None:
+        resolved_params = flow_params.with_system_params(params, environment=project.target.value, trigger=trigger)
+        conf["params"] = resolved_params
+
+    try:
+        result = await airflow_api.trigger_dag_run(
+            airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, conf=conf,
+        )
+    except airflow_api.AirflowAPIError as exc:
+        raise PipelineTriggerError(str(exc), status_code=502) from exc
+
+    node_plan = {"target_key": scope.target_key, "nodes": scope.node_task_map, "models": scope.node_model_map}
+    if resolved_params is not None:
+        node_plan["params_effective"] = {**resolved_params, "ROOT_RUN_ID": result.get("dag_run_id")}
+
+    run = MedallionRun(
+        project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
+        node_plan=node_plan, logs_url=_dag_run_url(airflow_conf.base_url, binding.dag_id),
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return run

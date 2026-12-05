@@ -7,6 +7,8 @@ from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.data_source import DataSource, DataSourceType
 from app.models.file_import import FileImport, FileImportReimportEvent, FileImportStatus, FileImportWriteMode, ImportMode
+from app.models.flow import FlowNode
+from app.models.medallion import MedallionDataset
 from app.models.user import User, UserRole
 from app.schemas.file_import import ColumnsOut, FileImportOut, FileImportStatusOut, FileImportUpdate, ReimportEventOut, ReimportFromObjectStoreRequest, XmlCandidatesOut
 from app.services import file_import as file_import_service
@@ -162,9 +164,19 @@ def update_import(import_id: int, payload: FileImportUpdate, db: Session = Depen
     fi.target_table = payload.target_table
     fi.write_mode = FileImportWriteMode(payload.write_mode)
     fi.contract_hash = file_import_service.canonical_contract(column_mapping)
+    fi.backup_enabled = payload.backup_enabled
+    fi.backup_connection_id = payload.backup_connection_id
+    fi.backup_prefix = payload.backup_prefix
+    fi.backup_retention = payload.backup_retention
     db.commit()
     db.refresh(fi)
     return fi
+
+
+@router.post("/{import_id}/duplicate", response_model=FileImportOut, status_code=status.HTTP_201_CREATED)
+def duplicate_import(import_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    fi = _get_import(db, import_id)
+    return file_import_service.duplicate_import(db, fi, current_user.id)
 
 
 @router.post("/{import_id}/run", response_model=FileImportOut)
@@ -270,6 +282,19 @@ def delete_import(
     current_user: User = Depends(get_current_user),
 ):
     fi = _get_import(db, import_id)
+
+    if fi.target_source_id and fi.target_table:
+        dataset_ids = [
+            row.id for row in db.query(MedallionDataset.id).filter(
+                MedallionDataset.source_id == fi.target_source_id,
+                MedallionDataset.source_object == f"{fi.target_schema}.{fi.target_table}",
+            ).all()
+        ]
+        if dataset_ids and db.query(FlowNode.id).filter(FlowNode.dataset_id.in_(dataset_ids)).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ce dataset est référencé par au moins un flux ; retirez-le du canvas avant de supprimer cet import.",
+            )
 
     if drop_table:
         if current_user.role != UserRole.admin:

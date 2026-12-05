@@ -6,6 +6,18 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.security import decrypt_secret
 from app.models.data_source import DataSource
+from app.models.flow import (
+    Flow,
+    FlowEdge,
+    FlowEdgeCondition,
+    FlowNode,
+    FlowNodeKind,
+    FlowParam,
+    FlowParamType,
+    FlowScope,
+    ProjectConnection,
+    ProjectLayer,
+)
 from app.models.medallion import (
     LoadMode,
     Materialization,
@@ -85,6 +97,126 @@ def _reconcile_datasets(db: Session, project: MedallionProject, datasets_snapsho
     return list(live_by_name.values())
 
 
+def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dict, live_datasets_by_name: dict[str, MedallionDataset]) -> None:
+    """Module 21 étape 10 — même esprit que _reconcile_datasets : match par nom (id conservé
+    pour une couche/un flux retrouvé, donc son historique FlowRun/FlowNodeRun au niveau run
+    survit), couches/flux absents du snapshot supprimés, manquants recréés. Pour chaque flux
+    retrouvé/créé, les nœuds/arêtes/paramètres sont intégralement remplacés (plus simple et plus
+    fiable qu'un diff nœud-à-nœud) — compromis documenté : ça perd l'historique FlowNodeRun au
+    niveau nœud d'un canvas dont la structure a changé (cascade ON DELETE sur node_id), jamais
+    l'historique FlowRun lui-même tant que le flux est retrouvé par nom."""
+    live_layers_by_name = {l.name: l for l in db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).all()}
+    snapshot_layers = flows_snapshot.get("layers") or []
+    snapshot_layer_names = {l["name"] for l in snapshot_layers}
+
+    for name in list(live_layers_by_name):
+        if name not in snapshot_layer_names:
+            db.delete(live_layers_by_name.pop(name))
+    db.flush()
+
+    connections_by_alias = {c.alias: c for c in db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).all()}
+
+    for snap in snapshot_layers:
+        connection = connections_by_alias.get(snap.get("connection_alias")) if snap.get("connection_alias") else None
+        existing = live_layers_by_name.get(snap["name"])
+        if existing is not None:
+            existing.role = MedallionLayer(snap["role"])
+            existing.position = snap["position"]
+            if connection is not None:
+                existing.target_connection_id = connection.id
+            existing.target_schema = snap.get("target_schema")
+            existing.target_prefix = snap.get("target_prefix")
+        elif connection is not None:
+            # Une couche sans connexion résolue (alias renommé/supprimé depuis la capture) n'est
+            # jamais recréée à l'aveugle — best-effort, comme le reste de cette reconciliation.
+            new_layer = ProjectLayer(
+                project_id=project.id, name=snap["name"], role=MedallionLayer(snap["role"]),
+                position=snap["position"], target_connection_id=connection.id,
+                target_schema=snap.get("target_schema"), target_prefix=snap.get("target_prefix"),
+            )
+            db.add(new_layer)
+            db.flush()
+            live_layers_by_name[snap["name"]] = new_layer
+
+    live_flows_by_name = {
+        f.name: f for f in db.query(Flow).filter(
+            Flow.project_id == project.id, Flow.scope.in_([FlowScope.project_master, FlowScope.layer_master, FlowScope.child]),
+        ).all()
+    }
+    snapshot_flows = flows_snapshot.get("flows") or []
+    snapshot_flow_names = {f["name"] for f in snapshot_flows}
+
+    for name in list(live_flows_by_name):
+        if name not in snapshot_flow_names:
+            db.delete(live_flows_by_name.pop(name))
+    db.flush()
+
+    for snap in snapshot_flows:
+        layer = live_layers_by_name.get(snap["layer_name"]) if snap.get("layer_name") else None
+        is_project_master = snap["scope"] == FlowScope.project_master.value
+        existing = live_flows_by_name.get(snap["name"])
+        if existing is not None:
+            existing.description = snap.get("description")
+            existing.position_json = snap.get("position_json")
+            existing.layer_id = layer.id if layer else None
+            if is_project_master:
+                existing.schedule = snap.get("schedule")
+        else:
+            new_flow = Flow(
+                project_id=project.id, scope=FlowScope(snap["scope"]), name=snap["name"],
+                description=snap.get("description"), position_json=snap.get("position_json"),
+                layer_id=layer.id if layer else None, schedule=snap.get("schedule") if is_project_master else None,
+            )
+            db.add(new_flow)
+            db.flush()
+            live_flows_by_name[snap["name"]] = new_flow
+
+    nodes_by_flow: dict[str, list[dict]] = {}
+    for n in flows_snapshot.get("nodes") or []:
+        nodes_by_flow.setdefault(n["flow_name"], []).append(n)
+    edges_by_flow: dict[str, list[dict]] = {}
+    for e in flows_snapshot.get("edges") or []:
+        edges_by_flow.setdefault(e["flow_name"], []).append(e)
+    params_by_flow: dict[str, list[dict]] = {}
+    for p in flows_snapshot.get("params") or []:
+        params_by_flow.setdefault(p["flow_name"], []).append(p)
+
+    for flow_name, flow in live_flows_by_name.items():
+        db.query(FlowEdge).filter(FlowEdge.flow_id == flow.id).delete(synchronize_session=False)
+        db.query(FlowNode).filter(FlowNode.flow_id == flow.id).delete(synchronize_session=False)
+        db.query(FlowParam).filter(FlowParam.flow_id == flow.id).delete(synchronize_session=False)
+        db.flush()
+
+        node_id_by_index: dict[int, int] = {}
+        for n_snap in nodes_by_flow.get(flow_name, []):
+            dataset = live_datasets_by_name.get(n_snap["dataset_name"]) if n_snap.get("dataset_name") else None
+            ref_flow = live_flows_by_name.get(n_snap["ref_flow_name"]) if n_snap.get("ref_flow_name") else None
+            new_node = FlowNode(
+                flow_id=flow.id, kind=FlowNodeKind(n_snap["kind"]), dataset_id=dataset.id if dataset else None,
+                is_ghost=n_snap.get("is_ghost", False), ref_flow_id=ref_flow.id if ref_flow else None,
+                param_bindings=n_snap.get("param_bindings") or {}, x=n_snap.get("x", 0.0), y=n_snap.get("y", 0.0),
+            )
+            db.add(new_node)
+            db.flush()
+            node_id_by_index[n_snap["index_in_flow"]] = new_node.id
+
+        for e_snap in edges_by_flow.get(flow_name, []):
+            if e_snap["from_index"] not in node_id_by_index or e_snap["to_index"] not in node_id_by_index:
+                continue
+            db.add(FlowEdge(
+                flow_id=flow.id, from_node_id=node_id_by_index[e_snap["from_index"]],
+                to_node_id=node_id_by_index[e_snap["to_index"]], condition=FlowEdgeCondition(e_snap["condition"]),
+            ))
+
+        for p_snap in params_by_flow.get(flow_name, []):
+            db.add(FlowParam(
+                flow_id=flow.id, name=p_snap["name"], type=FlowParamType(p_snap["type"]), default=p_snap.get("default"),
+                required=p_snap.get("required", False), enum_values=p_snap.get("enum_values"), is_secret_ref=p_snap.get("is_secret_ref", False),
+            ))
+
+    db.flush()
+
+
 async def restore(
     db: Session,
     project: MedallionProject,
@@ -161,6 +293,12 @@ async def restore(
     # 2. reconcile the editable screen onto the restored definition (§0) — never touches
     # what was just deposited on Airflow.
     reconciled = _reconcile_datasets(db, project, target_version.datasets_snapshot)
+
+    # Module 21 étape 10 — structure de flux (couches/flux/nœuds/arêtes/paramètres), absente de
+    # toute version antérieure à cette étape (flows_snapshot nullable) : sautée proprement sur
+    # une vieille version plutôt que de planter la restauration.
+    if target_version.flows_snapshot is not None:
+        _reconcile_flows(db, project, target_version.flows_snapshot, {d.name: d for d in reconciled})
 
     # Module 19 §5.4 — the workspace (Code tab) is replaced wholesale by this same snapshot,
     # bases realigned to match: a plain overwrite, not a merge (restoring is already the

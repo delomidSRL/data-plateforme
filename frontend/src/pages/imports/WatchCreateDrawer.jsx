@@ -26,7 +26,14 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
   const [pattern, setPattern] = useState("");
   const [patternType, setPatternType] = useState("glob");
   const [pollIntervalSeconds, setPollIntervalSeconds] = useState(300);
+  const [postProcess, setPostProcess] = useState("record_only");
+  const [doneTarget, setDoneTarget] = useState("");
   const [triggerPipelineRun, setTriggerPipelineRun] = useState(false);
+  const [relaunchTargetKind, setRelaunchTargetKind] = useState("project");
+  const [relaunchFlowId, setRelaunchFlowId] = useState("");
+  const [relaunchDomainId, setRelaunchDomainId] = useState("");
+  const [relaunchAllowProd, setRelaunchAllowProd] = useState(false);
+  const [targetOptions, setTargetOptions] = useState({ project: null, flows: [], domains: [] });
   const [completeness, setCompleteness] = useState("stable_size");
   const [stableDelay, setStableDelay] = useState(30);
   const [controlSuffix, setControlSuffix] = useState(".done");
@@ -41,10 +48,13 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
   const [testResults, setTestResults] = useState(null);
 
   useEffect(() => { sourcesApi.listSources().then((all) => setMinioSources(all.filter((s) => s.type === "minio"))); }, []);
+  useEffect(() => { fileWatchApi.resolveWatchTarget(fileImport.id).then(setTargetOptions).catch(() => {}); }, [fileImport.id]);
 
   const location = transport === "minio" ? { source_id: sourceId, bucket, prefix } : { path: localPath };
+  const relaunchTargetValid = !triggerPipelineRun || relaunchTargetKind === "project"
+    || (relaunchTargetKind === "flow" && relaunchFlowId) || (relaunchTargetKind === "domain" && relaunchDomainId);
   const valid = name.trim() && pattern.trim() && (transport === "minio" ? sourceId && bucket : localPath.trim())
-    && (!slaEnabled || slaMode === "daily" || customCron.trim());
+    && (!slaEnabled || slaMode === "daily" || customCron.trim()) && relaunchTargetValid;
 
   const effectiveCron = () => {
     if (!slaEnabled) return null;
@@ -83,9 +93,13 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
         transport, location, pattern, pattern_type: patternType,
         poll_interval_seconds: pollIntervalSeconds,
         completeness_strategy: completeness, stable_size_delay_seconds: stableDelay, control_file_suffix: controlSuffix,
-        post_process: "record_only",
+        post_process: postProcess, done_target: postProcess === "move" ? doneTarget.trim() || null : null,
         arrival_cron: effectiveCron(), arrival_grace_minutes: slaEnabled ? graceMinutes : null,
         trigger_pipeline_run: triggerPipelineRun,
+        relaunch_target_kind: relaunchTargetKind,
+        relaunch_flow_id: relaunchTargetKind === "flow" ? Number(relaunchFlowId) : null,
+        relaunch_domain_id: relaunchTargetKind === "domain" ? Number(relaunchDomainId) : null,
+        relaunch_allow_prod: relaunchTargetKind === "domain" ? relaunchAllowProd : false,
       });
       onCreated(created);
     } catch (err) {
@@ -185,10 +199,67 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
         <div style={{ fontFamily: "var(--font-m)", fontSize: 13, color: "var(--text-muted)" }}>{fileImport.write_mode}</div>
       </Field>
 
+      <Field label={t("watches.drawer.postProcess")}>
+        <div className="seg">
+          <button type="button" className={"seg-opt" + (postProcess === "record_only" ? " selected" : "")} onClick={() => setPostProcess("record_only")}>
+            <div className="seg-role">{postProcess === "record_only" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.postProcessKeep")}</div>
+          </button>
+          <button type="button" className={"seg-opt" + (postProcess === "move" ? " selected" : "")} onClick={() => setPostProcess("move")}>
+            <div className="seg-role">{postProcess === "move" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.postProcessMove")}</div>
+          </button>
+          <button type="button" className={"seg-opt" + (postProcess === "delete" ? " selected" : "")} onClick={() => setPostProcess("delete")}>
+            <div className="seg-role">{postProcess === "delete" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.postProcessDelete")}</div>
+          </button>
+        </div>
+        {postProcess === "move" && (
+          <Input value={doneTarget} onChange={(e) => setDoneTarget(e.target.value)} placeholder="done" style={{ marginTop: 8, maxWidth: 220, fontFamily: "var(--font-m)" }} />
+        )}
+        {postProcess === "delete" && (
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>{t("watches.drawer.postProcessDeleteHint")}</div>
+        )}
+      </Field>
+
       <div className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <input type="checkbox" checked={triggerPipelineRun} onChange={(e) => setTriggerPipelineRun(e.target.checked)} />
         <label style={{ fontSize: 13.5 }}>{t("watches.drawer.triggerPipelineRun")}</label>
       </div>
+
+      {triggerPipelineRun && (
+        <Field label={t("watches.drawer.relaunchTarget")}>
+          <div className="seg">
+            <button type="button" className={"seg-opt" + (relaunchTargetKind === "project" ? " selected" : "")} onClick={() => setRelaunchTargetKind("project")}>
+              <div className="seg-role">{relaunchTargetKind === "project" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.relaunchTargetProject")}</div>
+            </button>
+            <button type="button" className={"seg-opt" + (relaunchTargetKind === "flow" ? " selected" : "")} disabled={!targetOptions.flows.length} onClick={() => setRelaunchTargetKind("flow")}>
+              <div className="seg-role">{relaunchTargetKind === "flow" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.relaunchTargetFlow")}</div>
+            </button>
+            <button type="button" className={"seg-opt" + (relaunchTargetKind === "domain" ? " selected" : "")} disabled={!targetOptions.domains.length} onClick={() => setRelaunchTargetKind("domain")}>
+              <div className="seg-role">{relaunchTargetKind === "domain" && <span style={{ color: "var(--ember)" }}>{Icon.check({ width: 14, height: 14 })}</span>}{t("watches.drawer.relaunchTargetDomain")}</div>
+            </button>
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+            {relaunchTargetKind === "project" && t("watches.drawer.relaunchTargetProjectHint", { name: targetOptions.project?.name || "—" })}
+          </div>
+          {relaunchTargetKind === "flow" && (
+            <select className="input" style={{ marginTop: 8 }} value={relaunchFlowId} onChange={(e) => setRelaunchFlowId(e.target.value)}>
+              <option value="">{t("watches.drawer.relaunchTargetChoose")}</option>
+              {targetOptions.flows.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          )}
+          {relaunchTargetKind === "domain" && (
+            <>
+              <select className="input" style={{ marginTop: 8 }} value={relaunchDomainId} onChange={(e) => setRelaunchDomainId(e.target.value)}>
+                <option value="">{t("watches.drawer.relaunchTargetChoose")}</option>
+                {targetOptions.domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+              <div className="field" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                <input type="checkbox" checked={relaunchAllowProd} onChange={(e) => setRelaunchAllowProd(e.target.checked)} />
+                <label style={{ fontSize: 13 }}>{t("watches.drawer.relaunchAllowProd")}</label>
+              </div>
+            </>
+          )}
+        </Field>
+      )}
 
       <div className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <input type="checkbox" checked={slaEnabled} onChange={(e) => setSlaEnabled(e.target.checked)} />

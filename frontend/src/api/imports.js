@@ -8,6 +8,7 @@ export const updateImport = (id, payload) => apiFetch(`${base}/${id}`, { method:
 export const triggerRun = (id) => apiFetch(`${base}/${id}/run`, { method: "POST" });
 export const getImportStatus = (id) => apiFetch(`${base}/${id}/status`);
 export const deleteImport = (id, dropTable = false) => apiFetch(`${base}/${id}?drop_table=${dropTable}`, { method: "DELETE" });
+export const duplicateImport = (id) => apiFetch(`${base}/${id}/duplicate`, { method: "POST" });
 
 export const createImport = (file, { format, formatOptions = {}, targetSourceId, archiveSourceId, name, importMode = "typed", writeMode = "create" }) => {
   const formData = new FormData();

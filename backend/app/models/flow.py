@@ -97,6 +97,11 @@ class MedallionDomain(Base):
     # l'existant, même esprit que ProjectEnvironmentBinding.target/.status).
     default_environment: Mapped[Environment] = mapped_column(Enum(Environment, name="binding_environment", create_type=False), default=Environment.dev, nullable=False)
     schedule: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Module 21 étape 7 — dernier créneau cron pour lequel un run a déjà été déclenché (évalué
+    # par domain_orchestrator.tick -> services/scheduler.tick_domains) ; None tant que `schedule`
+    # est vide ou n'a jamais encore été dû. Un redémarrage prolongé ne rattrape jamais les
+    # créneaux manqués — seul le dernier compte, même sémantique que file_watch.check_sla.
+    last_scheduled_slot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -151,6 +156,13 @@ class Flow(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     position_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Module 21 étape 7 — cron sur un Master Flow projet HORS domaine (§5 étape 7) ; n'a de sens
+    # que pour scope=project_master, imposé en validation de route (medallion.py), pas ici (même
+    # esprit que les autres règles de portée de ce module). Un projet en domaine se pilote par
+    # le cron du domaine (MedallionDomain.schedule), jamais par le sien — services/scheduler.py
+    # ignore delibérément tout Flow dont project.domain_id n'est pas None.
+    schedule: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    last_scheduled_slot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -210,6 +222,9 @@ class FlowRun(Base):
     environment: Mapped[Environment] = mapped_column(Enum(Environment, name="binding_environment", create_type=False), nullable=False)
     trigger: Mapped[FlowRunTrigger] = mapped_column(Enum(FlowRunTrigger, name="flow_run_trigger"), nullable=False)
     triggered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Module 21 étape 7 — posé uniquement quand trigger=watch, lu par domain_orchestrator._advance_run
+    # à la transition terminale pour envoyer la notification de fin (watch_notify.notify_watch_run_finished).
+    triggered_by_watch_id: Mapped[int | None] = mapped_column(ForeignKey("file_watches.id", ondelete="SET NULL"), nullable=True)
     params_effective: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     state: Mapped[FlowRunState] = mapped_column(Enum(FlowRunState, name="flow_run_state"), default=FlowRunState.queued, nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

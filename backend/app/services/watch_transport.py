@@ -166,6 +166,12 @@ class LocalTransport:
         dest_dir.mkdir(parents=True, exist_ok=True)
         Path(ref.key).rename(dest_dir / ref.name)
 
+    def delete(self, ref: FileRef) -> None:
+        # Module 21 étape 9 — « devenir de la source » = delete. ref.key is always a path this
+        # same transport instance already resolved under its own validated base (list_candidates/
+        # stat), never free-form input — no second containment check needed.
+        Path(ref.key).unlink(missing_ok=True)
+
 
 # ---------------------------------------------------------------------------
 # MinIO transport — reuses the same data_sources-backed client as connections.py/file_import.py
@@ -225,6 +231,10 @@ class MinioTransport:
         from minio.commonconfig import CopySource
         dest_key = f"{self.prefix}{target_subfolder}/{ref.name}"
         self.client.copy_object(self.bucket, dest_key, CopySource(self.bucket, ref.key))
+        self.client.remove_object(self.bucket, ref.key)
+
+    def delete(self, ref: FileRef) -> None:
+        # Module 21 étape 9 — « devenir de la source » = delete.
         self.client.remove_object(self.bucket, ref.key)
 
 

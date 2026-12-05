@@ -1,6 +1,6 @@
 # État d'implémentation — Data Plateforme by Delomid IT (dépôt `dataplatformev2`)
 
-> Établie le 2026-11-14, mise à jour le 2026-12-04 (Module 21 étape 0) à partir du code et de
+> Établie le 2026-11-14, mise à jour le 2026-12-05 (Module 21 étapes 9-10) à partir du code et de
 > l'historique Git (191 commits, 2026-09-16 → 2026-12-03).
 > Dernières images publiées : **backend 1.15.62 / frontend 1.15.67** (Docker Hub).
 > Sert de référence commune entre les sessions Claude (chat) et Claude Code — voir aussi
@@ -44,7 +44,7 @@ Numérotation réelle des fichiers de spec (⚠ le fichier `module-19-editeur-co
 | 17 Promotion dev → prod (bindings) | ✅ | ✅ + **sélecteur d'environnement dev/prod sur la fiche projet** (23/10) | `promotion.py`, `project_environment_binding`, `binding_source_mapping`, `medallion_dataset_binding_stats`, routes `/bindings/{env}/(build|run|run-selection)` |
 | 18 Raffinage silver déclaratif par champ (03/04/05 + registre DQ) | ✅ | ✅ | `payload_structure.py` (03_standardized, 04_annotated, 05_validated/quarantine), `dq_flag_registry.py` (registre admin plateforme-wide), `StructurationPanel/Popup.jsx`, `builtinMacros.js` |
 | 19 Éditeur de code projet (code-first, 5 étapes) | ✅ | ✅ étapes 1→5 (30/09–01/10) | `medallion_workspace.py`, `workspace.py`, `workspace_sync.py`, `workspace_merge.py`, `dbt_runner.py`, `jinja_guard.py`, `impact.py`, tables `project_files`, `project_file_conflicts`, `project_file_audit`, `CodeTab.jsx`, `ConflictsPanel.jsx` |
-| 21 Flux modulaires, canvas imbriqués et orchestration inter-projets | ✅ (`module-21-flux-modulaires-orchestration.md`) | ⏳ étapes 0→6 faites (04/12) ; étapes 7→10 à venir | `models/flow.py`, migration `a7c4e9b21d35`, `services/flow_graph.py`, `services/flow_crud.py`, `services/flow_params.py` (résolution/validation des paramètres de flux), `services/domain_orchestrator.py` (avancement des runs de domaine), `services/run_scope.py` (`compute_flow_scope`), `services/dag_render.py` (`render_dag_for_project`/`render_dag_flows`), `templates/medallion/dag_flows.py.j2`, `api/routes/medallion_domains.py`, `pages/medallion/flowWorkspace/FlowWorkspace.jsx`, `pages/medallion/flowWorkspace/FlowParamsModal.jsx`, `pages/medallion/flowWorkspace/FlowNodeBindingsModal.jsx`, `pages/medallion/DomainsList.jsx`, `pages/medallion/DomainDetail.jsx`, `tests/test_flow_graph.py`, `tests/test_dag_byte_identical.py`, `tests/test_medallion_flows_api.py`, `tests/test_flows_compilation.py`, `tests/test_flow_params.py`, `tests/test_domain_orchestrator.py`, `tests/test_medallion_domains_api.py` |
+| 21 Flux modulaires, canvas imbriqués et orchestration inter-projets | ✅ (`module-21-flux-modulaires-orchestration.md`) | ✅ étapes 0→10 faites (05/12) | `models/flow.py`, `models/file_import.py::FileImportBackup`, migrations `a7c4e9b21d35`/`b8e3f9a1c2d4`/`c8a2f0e6b913`/`d4f1b7a3c9e2`, `services/flow_graph.py`, `services/flow_crud.py`, `services/flow_params.py` (résolution/validation des paramètres de flux), `services/domain_orchestrator.py` (avancement des runs de domaine + cron domaine + reprise au nœud en échec), `services/scheduler.py` (cron Master Flow projet hors domaine), `services/cron.py` (moteur cron minute-par-minute extrait de `file_watch.py`, + presets `@hourly`/`@daily`/`@weekly`), `services/pipeline_trigger.py::trigger_scoped_run`/`_dag_run_url` (extrait de `medallion.py::_trigger_scoped_run` ; `logs_url` posé à chaque déclenchement), `services/run_scope.py` (`compute_flow_scope`), `services/dag_render.py` (`render_dag_for_project`/`render_dag_flows`), `templates/medallion/dag_flows.py.j2`, `services/file_import.py` (`duplicate_import`, `_apply_backup_policy`/`_purge_old_backups`), `services/file_watch.py` (post-traitement `delete`), `services/version_snapshot.py::_serialize_layers_and_flows`, `services/version_restore.py::_reconcile_flows`, `services/project_portability.py` (`_export_layers_and_flows`, `_materialize_bundle_flows`, `_check_name_collisions` étendu couches/flux), `api/routes/medallion_domains.py` (+ `POST /{did}/runs/{run_id}/resume`), `api/routes/file_watch.py` (cible de relance configurable + garde anti-boucle + `GET /resolve-target`), `api/routes/imports.py` (`POST /{id}/duplicate`, blocage 409 suppression référencée), `pages/medallion/flowWorkspace/FlowWorkspace.jsx` (+ `CopyCanvasModal.jsx`), `pages/medallion/flowWorkspace/FlowParamsModal.jsx`, `pages/medallion/flowWorkspace/FlowNodeBindingsModal.jsx`, `pages/medallion/DomainsList.jsx`, `pages/medallion/DomainDetail.jsx` (+ planification cron du domaine, arbre des tentatives, Gantt inline, bouton Reprendre), `pages/medallion/ProjectDetail.jsx` (+ planification cron du Master Flow), `pages/medallion/RunsTab.jsx` (+ lien logs Airflow), `pages/medallion/ImportProjectWizard.jsx`/`CopyFlowToExistingProjectModal.jsx` (+ reconnexion guidée des alias), `pages/medallion/BundleConflictResolver.jsx` (généralisé couches/flux), `pages/medallion/ConnectionMappingFields.jsx`, `pages/imports/WatchCreateDrawer.jsx` (sélecteur de cible projet/flux/domaine + post-traitement keep/move/delete), `pages/imports/ImportsList.jsx`/`SchemaValidationModal.jsx` (Modifier/Dupliquer, politique de sauvegarde), `tests/test_flow_graph.py`, `tests/test_dag_byte_identical.py`, `tests/test_medallion_flows_api.py`, `tests/test_flows_compilation.py`, `tests/test_flow_params.py`, `tests/test_domain_orchestrator.py`, `tests/test_medallion_domains_api.py`, `tests/test_cron.py`, `tests/test_watch_targets.py`, `tests/test_domain_resume.py`, `tests/test_import_duplicate_backup.py`, `tests/test_flows_snapshot_restore.py`, `tests/test_project_portability_flows.py` |
 
 > Numérotation : le code utilise déjà « Module 20 » dans ses docstrings pour le sélecteur
 > d'environnement dev/prod de la ligne 17 ci-dessus (les specs le rangent dans M17) — 20 est donc
@@ -131,6 +131,105 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   Démo bout-en-bout (3 projets + Airflow réel) et vue runs en arbre/Gantt restent une vérification
   manuelle / l'étape 8 — non automatisées ici (voir `tests/test_domain_orchestrator.py`, qui
   couvre les fonctions pures et `start_domain_run` sans déclencher de vrai run Airflow).
+- Module 21 étape 7 (04/12) — trois déclencheurs ajoutés par-dessus l'existant, sans toucher au
+  comportement par défaut d'aucun : cron domaine/Master Flow projet (évalué PAR l'orchestrateur,
+  pas par Airflow — `domain_orchestrator.tick()` appelle désormais aussi
+  `check_domain_schedules`/`scheduler.tick_project_master_flows` dans le même passage verrouillé
+  toutes les 15s ; un projet rattaché à un domaine ne se pilote plus par son propre cron, pour
+  éviter un double déclenchement) ; une Watch dont la cible de relance (`FileWatch.
+  relaunch_target_kind`, défaut `project` = comportement 100% inchangé) peut désormais viser un
+  flux (Master Flow borné, `pipeline_trigger.trigger_scoped_run`) ou un domaine (`start_domain_run`,
+  refusé sans case explicite si le domaine est en prod) ; notification de FIN de run en plus de
+  celle de lancement déjà existante (`watch_notify.notify_watch_run_finished`) — câblée dans la
+  transition terminale déjà « un seul coup » de `domain_orchestrator._advance_run` pour une cible
+  domaine (aucun nouveau poller, l'orchestrateur tourne déjà en continu), et via un nouveau
+  `file_watch.check_pending_relaunch_notifications` (un passage par `poll_due_watches`, gardé par
+  `FileWatchEvent.pipeline_finished_notified`) pour une cible projet/flux. Garde anti-boucle
+  (`validate_relaunch_target`) appliquée UNIQUEMENT aux cibles flux/domaine, à la création/édition
+  de la Watch (jamais au déclenchement) : refuse un répertoire minio surveillé qui recouvre le
+  préfixe cible d'une couche bronze du projet/domaine visé ; no-op pour `transport=local` et pour
+  tout projet sans `ProjectLayer` (100% des projets `legacy`). `cron.py` (nouveau) est une pure
+  extraction du moteur déjà utilisé par la SLA de `file_watch.py`, augmentée des presets
+  `@hourly`/`@daily`/`@weekly` (acceptés par `schedule.validate_schedule` mais pas compris par
+  l'ancien moteur littéral — sans ce correctif un cron de domaine/Master Flow réglé sur un preset
+  ne se serait jamais déclenché). `pipeline_trigger.trigger_scoped_run` est extrait de
+  `medallion.py::_trigger_scoped_run` (aucun service de ce dépôt n'importe `app.api.routes.*` —
+  même précédent que `trigger_run`) ; la route devient un mince wrapper qui traduit
+  `PipelineTriggerError` en `HTTPException`, comportement HTTP inchangé à ses 5 points d'appel.
+  `ProjectOut` gagne `domain_id` (jusque-là absent du schéma bien que la colonne existe depuis
+  l'étape 1) — nécessaire pour que le frontend sache masquer l'éditeur de planification du Master
+  Flow sur un projet piloté par son domaine.
+- Module 21 étape 8 (05/12) — reprise au nœud en échec (`domain_orchestrator.resume_eligibility`/
+  `resume_domain_run`) : clone l'état terminal d'un `FlowRun` en échec dans un nouveau `FlowRun`
+  lié par `root_run_id`/`parent_run_id` (posés dès l'étape 1, jamais exploités jusqu'ici) — les
+  nœuds déjà `success` sont copiés tels quels (jamais redéclenchés), `failed`/`upstream_failed`
+  redeviennent `pending` (`attempt+1` pour un nœud réellement rejoué, `attempt` inchangé pour un
+  nœud jamais tenté). Aucune nouvelle logique d'avancement : le tick existant
+  (`advance_active_runs`/`_advance_run`, toutes les 15s) détecte seul les nœuds nouvellement
+  éligibles au passage suivant. Garde **tout ou rien** sur la dérive de version
+  (`FlowNodeRun.resolved_version_id` ≠ `binding.active_version_id` actuel du projet pour un nœud
+  déjà `success`) : bloque toute la reprise plutôt que de rejouer un seul nœud, pour ne jamais
+  mélanger dans un même arbre un nœud « réussi » qui ne correspond plus à ce qui est réellement
+  déployé aujourd'hui (`resolved_version_id` est un champ d'audit, posé précisément pour ça à
+  l'étape 6). Colonne `MedallionRun.logs_url` (existait depuis avant Module 21, jamais renseignée
+  par aucun service — vérifié par grep) comblée via `pipeline_trigger._dag_run_url` à chaque
+  déclenchement (`trigger_run`/`trigger_scoped_run`) : pointe vers la page du DAG dans Airflow
+  (`{base_url}/dags/{dag_id}`), pas un lien profond vers un run précis — le format d'URL profond
+  n'a pas pu être vérifié de façon fiable sans accès à une instance Airflow 3 réelle. Zéro
+  migration : toutes les colonnes lues/écrites (`root_run_id`, `parent_run_id`, `attempt`,
+  `resolved_version_id`, `logs_url`) existaient déjà.
+  **Écart découvert (préexistant, pas corrigé ici)** : `run_scope.compute_full_scope`/
+  `compute_run_scope` construisent `node_task_map` avec les noms de tâches **legacy**
+  (`dbt_run_silver`/`dbt_run_gold`/`ingest_bronze_<nom>`), alors que `dag_flows.py.j2` (étape 4,
+  `orchestration_mode='flows'`) nomme ses tâches différemment (`run_dbt` imbriqué dans un
+  TaskGroup par couche puis par canvas) — `GET /runs/{id}/node-status` (Bouton RUN du canvas) ne
+  résout donc déjà pas correctement les nœuds silver/gold d'un projet en mode flux, antérieur à
+  cette étape, jamais documenté jusqu'ici. Conséquence pour cette étape : l'arbre « couche →
+  canvas → tâche » et le Gantt au niveau tâche Airflow ne sont PAS reconstruits dans notre UI
+  (hors de portée volontairement) — `logs_url` renvoie vers la propre vue détaillée d'Airflow
+  (tâches, durées, logs, « Clear » qui relance nativement une tâche et son aval) à la place.
+  La supervision de cette étape se limite donc à ce qu'Airflow ne peut pas montrer : l'arbre
+  inter-projets (domaine → projet, dans `DomainDetail.jsx`) et la reprise elle-même.
+- Module 21 étape 9 (05/12) — trois adaptations assumées (documentées dans le plan plutôt que
+  contournées par une refonte) : (1) politique de sauvegarde posée **par import** uniquement
+  (4 colonnes sur `FileImport`), pas par couche bronze — `FileImport` n'a pas de `project_id` ;
+  (2) `backup_connection_id` est une FK directe `data_sources.id` (même idiome que
+  `archive_source_id`/`target_source_id` déjà sur ce modèle), pas un alias `ProjectConnection`
+  (scopé par projet, sans rapport avec ce modèle) ; (3) `keep`/`move`/`delete` posé sur
+  `FileWatch.post_process` (nouvelle valeur d'enum `delete`, jamais exposée par aucune UI avant
+  cette étape) plutôt que sur `FileImport` — seul un import relancé par un watch a une « source »
+  qui persiste après coup. Nouvelle table `file_import_backups` (vérification SHA-256 avant de
+  compter une sauvegarde comme conservée ; purge jamais si la vérification échoue ; la plus
+  récente des `backup_retention` lignes n'est jamais purgeable par construction). `duplicate_import`
+  réutilise la même archive (lecture seule), jamais les champs de sauvegarde (remis à défaut).
+  Blocage 409 de suppression si le dataset bronze correspondant est référencé par un `FlowNode`
+  (propriétaire ou fantôme). `SchemaValidationModal` gagne `editOnly` : « Modifier » n'est plus
+  limité aux imports `awaiting_validation`, mais n'y déclenche jamais de run.
+- Module 21 étape 10 (05/12) — `flows_snapshot` (JSONB nullable sur `MedallionVersion`) capture
+  couches/flux/nœuds/arêtes/paramètres par **nom stable**, même esprit que `datasets_snapshot`/
+  `_serialize_datasets` déjà existants : `version_snapshot._serialize_layers_and_flows` à la
+  capture, `version_restore._reconcile_flows` à la restauration (match par nom → id conservé →
+  historique `FlowRun` préservé ; absent du snapshot → supprimé ; manquant → recréé). Nullable
+  pour compat ascendante : une version antérieure à cette étape saute simplement cette
+  reconciliation (`if target_version.flows_snapshot is not None`), zéro backfill. Bundle de
+  portabilité étendu avec 6 listes optionnelles (`connections`/`layers`/`flows`/`flow_nodes`/
+  `flow_edges`/`flow_params`, défaut `[]` — un bundle antérieur reste valide) : export projet
+  entier inclut tout ; export sous-ensemble (« copier un canvas », `dataset_ids` donné) inclut
+  seulement les flux référençant au moins un dataset du sous-ensemble + les couches/connexions
+  que CES flux référencent — un nœud dont le dataset est hors sélection est omis (comme pour
+  `upstream_local_ids` côté datasets), toute arête qui le touche aussi. `connection_mapping`
+  (alias → `data_source_id` sur CE déploiement) implémente la « reconnexion guidée des alias » du
+  DoD, exposée dans `ImportProjectWizard`/`CopyFlowToExistingProjectModal` ; un alias déjà déclaré
+  sous le même nom côté destination est réutilisé sans redemander. `_check_name_collisions`
+  étendu couches/`Flow` scope=child (même 409 structuré que les datasets, mais renommage en place
+  côté client — `BundleConflictResolver.jsx` généralisé — aucun SQL où réécrire la référence,
+  contrairement à un dataset). « Copier un canvas enfant vers une autre couche » (hors DoD
+  explicite de la spec, tombé pour peu de coût une fois le reste construit) : `target_layer_id`
+  optionnel sur `copy_flow_into_project`/`POST /{pid}/import-flow` (désormais `FlowImportCommit`,
+  plus le bundle nu) force l'attache des flux du bundle à une couche déjà existante côté
+  destination plutôt qu'à celle déclarée par leur propre `layer_name` — `project` peut être le
+  projet source lui-même (copie intra-projet, vers une autre couche) ; UI : `CopyCanvasModal.jsx`
+  (menu contextuel « Copier vers… » de `FlowWorkspace.jsx`, sur un canvas enfant).
 
 ## 5. Écarts / dettes repérées
 
@@ -147,3 +246,22 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   pour une partie des projets, révélant ce point — zéro régression de contenu, diff confirmé
   comme un pur réordonnancement). Pas corrigé ici (hors périmètre de l'étape 1 du Module 21) ;
   un futur `.order_by(MedallionDataset.id)` sur ces deux requêtes le fermerait définitivement.
+- `run_scope.compute_full_scope`/`compute_run_scope` (statut par nœud, Bouton RUN du canvas)
+  construisent `node_task_map` avec les noms de tâches **legacy**
+  (`dbt_run_silver`/`dbt_run_gold`/`ingest_bronze_<nom>`) — ne correspond pas aux task_ids réels
+  d'un DAG `orchestration_mode='flows'` (`dag_flows.py.j2`, Module 21 étape 4 : `run_dbt` imbriqué
+  dans un TaskGroup par couche puis par canvas). `GET /runs/{id}/node-status` ne résout donc pas
+  correctement les nœuds silver/gold d'un projet en mode flux — préexistant, découvert en
+  préparant l'étape 8, pas corrigé (voir sa note sur la décision de ne pas reconstruire l'arbre
+  couche/canvas/tâche dans notre UI pour cette raison).
+- Module 21 étape 10 — restaurer une version (`version_restore._reconcile_flows`) ou importer un
+  bundle de portabilité dont la structure de flux a changé depuis (couche/canvas renommé ou
+  supprimé puis recréé) **supprime et recrée** les lignes `FlowNode`/`FlowEdge`/`FlowParam` non
+  retrouvées par nom à l'intérieur de chaque flux retrouvé/créé (remplacement intégral, plus
+  simple et plus fiable qu'un diff nœud-à-nœud). Par cascade (`FlowNodeRun.node_id` est
+  `ondelete=CASCADE`), l'historique de run **au niveau nœud** d'un canvas remplacé est perdu —
+  jamais l'historique au niveau `FlowRun` lui-même, puisque `Flow.id` est conservé quand le flux
+  est retrouvé par nom. Même compromis que celui déjà accepté pour les datasets par
+  `_reconcile_datasets` (étape antérieure au Module 21) — pas un risque nouveau introduit ici,
+  pas corrigé (corriger demanderait un historique de run détaché de l'identité du nœud, hors
+  périmètre de cette étape).

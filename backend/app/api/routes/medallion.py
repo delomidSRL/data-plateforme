@@ -35,7 +35,7 @@ from app.models.medallion import (
     WorkspaceParseStatus,
 )
 from app.models.user import User
-from app.schemas.project_portability import BundleRenameRequest, ProjectExportBundle, ProjectImportCommit
+from app.schemas.project_portability import BundleRenameRequest, FlowImportCommit, ProjectExportBundle, ProjectImportCommit
 from app.models.dashboard_spec import DashboardSpec
 from app.models.pipeline_plan import PipelinePlan
 from app.models.superset_instance import SupersetInstance
@@ -296,20 +296,26 @@ def import_project(
 
 @router.post("/{pid}/import-flow", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 def import_flow_into_project(
-    payload: ProjectExportBundle, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
+    payload: FlowImportCommit, db: Session = Depends(get_db), project: MedallionProject = Depends(get_owned_project),
     current_user: User = Depends(get_current_user),
 ):
     """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
     import_project (which always creates a brand-new one). `pid` is the DESTINATION project
     (via get_owned_project — same ownership guard as every other project-scoped route);
-    `payload` is a bundle built from the SOURCE project, typically via
+    `payload.bundle` is a bundle built from the SOURCE project, typically via
     GET /{source_pid}/export?dataset_ids=... Same bronze FileImport precondition as
     import_project (now usually skipped automatically — see
     project_portability._auto_copy_bronze_file_import), plus two all-or-nothing collision
     checks (same-name-in-target, and same-physical-warehouse-table-in-another-project) — see
     project_portability.copy_flow_into_project. `current_user` — attribution for any
-    FileImport the automatic bronze carry-over ends up creating."""
-    return project_portability.copy_flow_into_project(db, payload, project, current_user.id)
+    FileImport the automatic bronze carry-over ends up creating.
+
+    Module 21 étape 10 — `payload` used to be the bare bundle; it's now FlowImportCommit
+    (bundle + connection_mapping + target_layer_id) so a canvas's own connections/layers/flows
+    can ride along (see project_portability._materialize_bundle_flows) — a frontend still
+    sending the bare bundle shape now gets a 422 (breaking, deliberate: this route has exactly
+    one caller, frontend/src/api/medallion.js's copyFlowIntoProject, updated in lockstep)."""
+    return project_portability.copy_flow_into_project(db, payload.bundle, project, current_user.id, payload.connection_mapping, payload.target_layer_id)
 
 
 async def _auto_scaffold_project(project_id: int, binding_id: int) -> None:
@@ -594,51 +600,14 @@ async def _trigger_scoped_run(
     db: Session, project: MedallionProject, scope: run_scope.RunScope, binding: ProjectEnvironmentBinding,
     params: dict[str, str] | None = None, trigger: str = "manual",
 ) -> MedallionRun:
-    """Partagé par le bouton RUN d'un seul nœud et "Lancer la sélection" (plusieurs nœuds à
-    la fois, voir run_scope.merge_scopes), pour dev comme pour un binding prod (Module 20) —
-    tout ce qui suit le calcul du `RunScope` est identique dans tous les cas : dépause le DAG
-    si besoin, déclenche le dagRun borné via `scope.conf()`, et pose le node_plan qui alimente
-    le statut par nœud et l'historique. Tout est résolu depuis `binding`, jamais `project`
-    directement — c'est ce qui permet de cibler un binding non-home.
-
-    Module 21 étape 5 — `params` (déjà résolu par l'appelant via flow_params.resolve_project_params,
-    None pour tout projet legacy) est fusionné dans `conf["params"]` ; absent, `conf` ne porte
-    jamais cette clé, donc dbt_run.py.j2/ingest_bronze.py.j2/ml_transform.py.j2 ne prennent jamais
-    leur branche "--vars"/"params" pour un projet legacy — comportement runtime inchangé."""
-    target = _resolve_binding_deploy_target(db, project, binding)
-    airflow_conf = target.airflow
+    """Module 21 étape 7 — mince wrapper autour de `pipeline_trigger.trigger_scoped_run`
+    (extrait ici-même pour être appelable hors contexte HTTP par le scheduler domaine/Master Flow
+    et par la relance Watch -> flux) : traduit `PipelineTriggerError` en `HTTPException`, exacte
+    même sémantique HTTP qu'avant ce déplacement (502 pour un échec Airflow)."""
     try:
-        dag = await airflow_api.get_dag(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id)
-        if dag is not None and dag.get("is_paused"):
-            await airflow_api.set_dag_paused(airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, False)
-    except airflow_api.AirflowAPIError:
-        pass  # best-effort — if this fails, trigger_dag_run below surfaces its own clear error
-
-    conf = scope.conf()
-    resolved_params = None
-    if params is not None:
-        resolved_params = flow_params.with_system_params(params, environment=project.target.value, trigger=trigger)
-        conf["params"] = resolved_params
-
-    try:
-        result = await airflow_api.trigger_dag_run(
-            airflow_conf.base_url, airflow_conf.username, airflow_conf.password, binding.dag_id, conf=conf,
-        )
-    except airflow_api.AirflowAPIError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
-
-    node_plan = {"target_key": scope.target_key, "nodes": scope.node_task_map, "models": scope.node_model_map}
-    if resolved_params is not None:
-        node_plan["params_effective"] = {**resolved_params, "ROOT_RUN_ID": result.get("dag_run_id")}
-
-    run = MedallionRun(
-        project_id=project.id, binding_id=binding.id, dag_run_id=result.get("dag_run_id"), state=RunState.queued, started_at=datetime.now(timezone.utc),
-        node_plan=node_plan,
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-    return run
+        return await pipeline_trigger.trigger_scoped_run(db, project, scope, binding, params=params, trigger=trigger)
+    except pipeline_trigger.PipelineTriggerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 def _resolve_flow_params_for_trigger(db: Session, project: MedallionProject, overrides: dict[str, str]) -> dict[str, str] | None:

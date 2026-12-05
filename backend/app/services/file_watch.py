@@ -25,11 +25,19 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.session import SessionLocal, engine
 from app.models.file_import import FileImport
-from app.models.file_watch import CompletenessStrategy, FileWatch, FileWatchEvent, FileWatchStatus, PostProcessMode, WatchOutcome, WatchSeverity
-from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
+from app.models.file_watch import (
+    CompletenessStrategy, FileWatch, FileWatchEvent, FileWatchStatus, PostProcessMode,
+    WatchOutcome, WatchRelaunchTargetKind, WatchSeverity,
+)
+from app.models.flow import Flow, FlowRunTrigger, FlowScope, MedallionDomain, ProjectConnection, ProjectLayer
+from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, MedallionRun, OrchestrationMode, RunState
+from app.models.project_environment_binding import ProjectEnvironmentBinding
+from app.models.server import Environment
 from app.schemas.medallion import RunTriggerRequest
+from app.services import cron
+from app.services import domain_orchestrator
 from app.services import file_import as file_import_service
-from app.services import pipeline_trigger
+from app.services import flow_params, pipeline_trigger, run_scope, run_status
 from app.services import watch_notify
 from app.services import watch_transport
 from app.services.watch_transport import WatchTransportError
@@ -63,13 +71,27 @@ def resolve_project_for_import(db: Session, fi: FileImport) -> MedallionProject 
     return db.get(MedallionProject, project_ids.pop())
 
 
-def _trigger_pipeline_relaunch(db: Session, fi: FileImport, project: MedallionProject | None, event: FileWatchEvent) -> None:
+def _trigger_pipeline_relaunch(db: Session, fi: FileImport, project: MedallionProject | None, event: FileWatchEvent, watch: FileWatch) -> None:
     """§7 — best-effort, synchronous wrapper around the async Airflow trigger. Never raises:
     a relaunch failure is recorded onto `event` (pipeline_triggered=False,
     pipeline_trigger_error=...) and never affects the import's own outcome, matching
     scan_watch's own "never raises past this function" discipline. `project` is resolved once
-    by the caller (scan_watch) and reused for the e-mail alert right after — avoids resolving
-    it twice per tick."""
+    by the caller (scan_watch, via resolve_project_for_import) and reused for the e-mail alert
+    right after — avoids resolving it twice per tick, and is the only target this function uses
+    it for.
+
+    Module 21 étape 7 §b.7 — dispatcher sur `watch.relaunch_target_kind` : "flow"/"domain"
+    résolvent leur propre cible EXPLICITE (`watch.relaunch_flow_id`/`relaunch_domain_id`) plutôt
+    que `project` ci-dessus — une Watch peut cibler un flux/domaine sans qu'aucun projet ne soit
+    résolvable depuis l'import lui-même (table ambiguë/non câblée), tant que la cible explicite,
+    elle, l'est."""
+    if watch.relaunch_target_kind == WatchRelaunchTargetKind.flow:
+        _trigger_relaunch_flow(db, event, watch)
+        return
+    if watch.relaunch_target_kind == WatchRelaunchTargetKind.domain:
+        _trigger_relaunch_domain(db, event, watch)
+        return
+
     if project is None:
         event.pipeline_triggered = False
         event.pipeline_trigger_error = "Projet médaillon introuvable ou ambigu pour cet import — relance annulée."
@@ -92,95 +114,171 @@ def _trigger_pipeline_relaunch(db: Session, fi: FileImport, project: MedallionPr
         event.pipeline_triggered = False
         event.pipeline_trigger_error = str(exc)[:2000]
 
-# §6.3 — arrival SLA: how far back/forward the brute-force cron search looks for a matching
-# minute. No croniter/cron dependency (§1 "aucune dépendance nouvelle") — cron has 1-minute
-# granularity, so a bounded minute-by-minute scan is simple, correct, and fast enough for a
-# background loop (tens of thousands of cheap field comparisons, not I/O). 35 days covers daily
-# and weekly schedules (the ones the drawer's own presets — "chaque jour avant HH:MM" — produce)
-# and monthly ones; anything rarer is a disclosed limitation, not silently wrong.
-_CRON_SEARCH_DAYS = 35
+
+def _trigger_relaunch_flow(db: Session, event: FileWatchEvent, watch: FileWatch) -> None:
+    """§b.7 — run borné au flux choisi (toujours un Master Flow projet, voir
+    validate_relaunch_target), même mécanisme que l'Étape 4 §12 "Exécuter ce flux"
+    (run_scope.compute_flow_scope + pipeline_trigger.trigger_scoped_run). N'importe jamais
+    `_resolve_flow_params_for_trigger`/`_trigger_scoped_run` de `medallion.py` (couche route) —
+    voir le constat de layering du plan de cette étape : ce service tourne hors contexte HTTP."""
+    flow = db.get(Flow, watch.relaunch_flow_id)
+    project = db.get(MedallionProject, flow.project_id) if flow is not None else None
+    if flow is None or project is None:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = "Flux cible introuvable — relance annulée."
+        return
+    try:
+        binding = project.home_binding
+    except RuntimeError as exc:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)
+        return
+    try:
+        scope = run_scope.compute_flow_scope(db, flow.id)
+        params = None
+        if project.orchestration_mode == OrchestrationMode.flows:
+            try:
+                params = flow_params.resolve_project_params(db, project.id, {})
+            except flow_params.FlowParamError as exc:
+                event.pipeline_triggered = False
+                event.pipeline_trigger_error = exc.message
+                return
+        run = asyncio.run(pipeline_trigger.trigger_scoped_run(db, project, scope, binding, params=params, trigger="watch"))
+        event.pipeline_triggered = True
+        event.pipeline_run_id = run.id
+    except pipeline_trigger.PipelineTriggerError as exc:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)[:2000]
+    except Exception as exc:
+        logger.warning("file_watch: flow relaunch failed for watch %s: %s", watch.id, exc, exc_info=True)
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)[:2000]
 
 
-def _cron_field_matches(field: str, value: int, field_min: int) -> bool:
-    """`field_min` matters for a bare `*/N`: minute/hour/day-of-week start at 0, but
-    day-of-month and month start at 1 — `*/2` on month means 1,3,5,7,9,11, not 0,2,4... which
-    isn't even a valid month. Getting this wrong silently shifts every step-based month/dom
-    schedule by one, so it's passed explicitly rather than assumed."""
-    for part in field.split(","):
-        if part == "*":
-            return True
-        if "/" in part:
-            base, _, step_s = part.partition("/")
-            step = int(step_s)
-            if base == "*":
-                start, end = field_min, None
-            elif "-" in base:
-                start, end = map(int, base.split("-"))
-            else:
-                start, end = int(base), None
-            if value < start or (end is not None and value > end):
-                continue
-            if (value - start) % step == 0:
-                return True
-        elif "-" in part:
-            lo, hi = map(int, part.split("-"))
-            if lo <= value <= hi:
-                return True
-        else:
-            if int(part) == value:
-                return True
-    return False
+def _trigger_relaunch_domain(db: Session, event: FileWatchEvent, watch: FileWatch) -> None:
+    """§b.7 — "dev par défaut, prod demande une case explicite" (§b.9/§N-9) : seule cible où une
+    relance automatique peut atteindre prod (project/flow passent toujours par
+    project.home_binding, qui est toujours le binding home/dev)."""
+    domain = db.get(MedallionDomain, watch.relaunch_domain_id)
+    if domain is None:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = "Domaine cible introuvable — relance annulée."
+        return
+    if domain.default_environment == Environment.prod and not watch.relaunch_allow_prod:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = "Relance en production refusée : case « autoriser prod » non cochée pour cette surveillance."
+        return
+    try:
+        run = domain_orchestrator.start_domain_run(db, domain, trigger=FlowRunTrigger.watch)
+        run.triggered_by_watch_id = watch.id
+        db.commit()
+        event.pipeline_triggered = True
+        event.pipeline_flow_run_id = run.id
+    except domain_orchestrator.DomainOrchestratorError as exc:
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = exc.message
+    except Exception as exc:
+        logger.warning("file_watch: domain relaunch failed for watch %s: %s", watch.id, exc, exc_info=True)
+        event.pipeline_triggered = False
+        event.pipeline_trigger_error = str(exc)[:2000]
 
 
-def validate_cron_expr(cron_expr: str) -> None:
-    """§6.6 — creation/edit-time validation: a malformed value would never raise later (a bad
-    field just never matches, _last_cron_slot/_next_cron_slot silently return None after a
-    35-day scan), so garbage would otherwise be accepted silently and simply never fire."""
-    parts = cron_expr.split()
-    if len(parts) != 5:
-        raise ValueError(f"Cron invalide : « {cron_expr} » — 5 champs attendus (minute heure jour mois jour_semaine), {len(parts)} trouvé(s).")
-    ranges = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
-    for field, (lo, hi) in zip(parts, ranges):
-        for part in field.split(","):
-            base = part.split("/")[0]
-            for sub in ([base] if base == "*" else base.split("-")):
-                if sub == "*":
-                    continue
-                if not sub.lstrip("-").isdigit() or not (lo <= int(sub) <= hi):
-                    raise ValueError(f"Cron invalide : valeur « {sub} » hors de la plage [{lo}, {hi}] dans « {cron_expr} ».")
-
-
-def _cron_matches(cron_expr: str, dt: datetime) -> bool:
-    parts = cron_expr.split()
-    if len(parts) != 5:
+def _bronze_layer_overlaps_location(layer: ProjectLayer, connection: ProjectConnection | None, transport: str, location: dict) -> bool:
+    """§b.8 garde anti-boucle — recouvrement de préfixe S3 entre le répertoire surveillé et la
+    cible de dépôt d'une couche bronze : égal, ou l'un préfixe de l'autre (une Watch sur
+    `ors/incoming/` doit être refusée si la couche cible `ors/incoming/admissions/`, et
+    inversement)."""
+    if transport != "minio" or connection is None or layer.target_prefix is None:
         return False
-    minute, hour, dom, month, dow = parts
-    cron_dow = (dt.weekday() + 1) % 7  # Python Mon=0..Sun=6 -> cron Sun=0..Sat=6
-    return (
-        _cron_field_matches(minute, dt.minute, 0) and _cron_field_matches(hour, dt.hour, 0)
-        and _cron_field_matches(dom, dt.day, 1) and _cron_field_matches(month, dt.month, 1)
-        and _cron_field_matches(dow, cron_dow, 0)
+    if connection.data_source_id != location.get("source_id"):
+        return False
+    watch_prefix = (location.get("prefix") or "").rstrip("/")
+    layer_prefix = layer.target_prefix.rstrip("/")
+    return watch_prefix == layer_prefix or watch_prefix.startswith(layer_prefix + "/") or layer_prefix.startswith(watch_prefix + "/")
+
+
+def validate_relaunch_target(
+    db: Session, relaunch_target_kind: str, relaunch_flow_id: int | None, relaunch_domain_id: int | None,
+    transport: str, location: dict,
+) -> None:
+    """§b.7/§b.8 — appelée à la création/l'édition d'une Watch (jamais au déclenchement : un
+    rejet explicite et immédiat vaut mieux qu'un échec silencieux à l'exécution). Lève
+    `ValueError` (le routeur la traduit en 400) sur :
+    - une cible flow/domain qui ne pointe vers rien, ou vers un flux qui n'est pas un Master Flow
+      projet (seule forme de cible "flux" supportée en v1 — cohérent avec
+      services/scheduler.py::tick_project_master_flows, qui ne connaît que celle-là) ;
+    - la garde anti-boucle (§b.8 spec) : le répertoire surveillé recouvre la cible de dépôt d'une
+      couche bronze du/des projet(s) concerné(s) par le flux/domaine ciblé. Ne s'applique PAS à
+      la cible `project` (comportement déjà en production avant cette étape, non retouché)."""
+    if relaunch_target_kind == "flow":
+        flow = db.get(Flow, relaunch_flow_id)
+        if flow is None or flow.scope != FlowScope.project_master:
+            raise ValueError("relaunch_flow_id doit référencer un Master Flow projet existant.")
+        projects = [db.get(MedallionProject, flow.project_id)] if flow.project_id else []
+    elif relaunch_target_kind == "domain":
+        domain = db.get(MedallionDomain, relaunch_domain_id)
+        if domain is None:
+            raise ValueError("relaunch_domain_id doit référencer un domaine existant.")
+        projects = db.query(MedallionProject).filter(MedallionProject.domain_id == domain.id).all()
+    else:
+        return  # "project" — comportement historique, hors périmètre de cette garde (§b.8)
+
+    if transport != "minio":
+        return  # aucune couche bronze ne cible jamais le filesystem local (Décision 4 du spec)
+
+    for project in projects:
+        if project is None:
+            continue
+        layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id, ProjectLayer.role == MedallionLayer.bronze).all()
+        for layer in layers:
+            connection = db.get(ProjectConnection, layer.target_connection_id)
+            if _bronze_layer_overlaps_location(layer, connection, transport, location):
+                raise ValueError(
+                    f"Cette surveillance ne peut pas déclencher ce flux/domaine : le répertoire surveillé "
+                    f"recouvre la cible de dépôt de la couche bronze « {layer.name} » (projet « {project.name} ») — "
+                    "boucle de déclenchement potentielle."
+                )
+
+
+def check_pending_relaunch_notifications(db: Session) -> int:
+    """§c.12 — pendant "fin de run" pour une cible project/flow (un MedallionRun, jamais avancé
+    par aucune boucle de fond existante — contrairement à un FlowRun de domaine, lui avancé par
+    domain_orchestrator.tick() indépendamment de toute Watch). Un passage par tick de
+    poll_due_watches (même verrou/session), indépendant de la cadence par watch (comme
+    check_sla). `pipeline_finished_notified` garde le "un coup" — jamais réémis une fois posé."""
+    pending = (
+        db.query(FileWatchEvent)
+        .filter(FileWatchEvent.pipeline_triggered.is_(True), FileWatchEvent.pipeline_run_id.isnot(None), FileWatchEvent.pipeline_finished_notified.is_(False))
+        .all()
     )
-
-
-def _last_cron_slot(cron_expr: str, before: datetime) -> datetime | None:
-    candidate = before.replace(second=0, microsecond=0)
-    limit = candidate - timedelta(days=_CRON_SEARCH_DAYS)
-    while candidate >= limit:
-        if _cron_matches(cron_expr, candidate):
-            return candidate
-        candidate -= timedelta(minutes=1)
-    return None
-
-
-def _next_cron_slot(cron_expr: str, after: datetime) -> datetime | None:
-    candidate = after.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    limit = candidate + timedelta(days=_CRON_SEARCH_DAYS)
-    while candidate <= limit:
-        if _cron_matches(cron_expr, candidate):
-            return candidate
-        candidate += timedelta(minutes=1)
-    return None
+    notified = 0
+    for event in pending:
+        run = db.get(MedallionRun, event.pipeline_run_id)
+        if run is None:
+            event.pipeline_finished_notified = True  # run supprimé — plus rien à attendre
+            db.commit()
+            continue
+        if run.state in (RunState.queued, RunState.running):
+            project = db.get(MedallionProject, run.project_id)
+            binding = db.get(ProjectEnvironmentBinding, run.binding_id) if run.binding_id else (project.home_binding if project else None)
+            if project is not None and binding is not None:
+                try:
+                    target = pipeline_trigger._resolve_binding_deploy_target(db, project, binding)
+                    run = asyncio.run(run_status.refresh_run_state(db, project, run, target, binding))
+                except Exception:
+                    logger.warning("file_watch: échec du rafraîchissement du run %s pour la notification de fin", run.id, exc_info=True)
+                    continue
+        if run.state in (RunState.success, RunState.failed):
+            watch = db.get(FileWatch, event.watch_id)
+            if watch is not None:
+                try:
+                    watch_notify.notify_watch_run_finished(db, watch, run=run)
+                except Exception:
+                    logger.warning("file_watch: notification de fin échouée pour l'event %s", event.id, exc_info=True)
+            event.pipeline_finished_notified = True
+            db.commit()
+            notified += 1
+    return notified
 
 
 def check_sla(db: Session, watch: FileWatch) -> FileWatchEvent | None:
@@ -193,7 +291,7 @@ def check_sla(db: Session, watch: FileWatch) -> FileWatchEvent | None:
     if not watch.arrival_cron or watch.arrival_grace_minutes is None:
         return None
     now = datetime.now(timezone.utc)
-    last_slot = _last_cron_slot(watch.arrival_cron, now)
+    last_slot = cron.last_cron_slot(watch.arrival_cron, now)
     if last_slot is None:
         return None
     check_time = last_slot + timedelta(minutes=watch.arrival_grace_minutes)
@@ -232,8 +330,8 @@ def sla_view(db: Session, watch: FileWatch) -> dict:
     if not watch.arrival_cron or watch.arrival_grace_minutes is None:
         return {"next_expected_arrival": None, "sla_state": None}
     now = datetime.now(timezone.utc)
-    next_slot = _next_cron_slot(watch.arrival_cron, now)
-    last_slot = _last_cron_slot(watch.arrival_cron, now)
+    next_slot = cron.next_cron_slot(watch.arrival_cron, now)
+    last_slot = cron.last_cron_slot(watch.arrival_cron, now)
     state = "on_time"
     if last_slot is not None:
         arrived = (
@@ -281,7 +379,20 @@ def _move_after_outcome(transport, ref: "watch_transport.FileRef", watch: FileWa
     (Decision F) is already sufficient to never reprocess a file, so a move is a convenience,
     not something correctness depends on. A missing target for the outcome at hand is treated
     as "not configured for this path" and silently skipped, not an error — most watches will
-    only ever set one of done_target/error_target, not both."""
+    only ever set one of done_target/error_target, not both.
+
+    Module 21 étape 9 — `delete` (« devenir de la source ») n'agit jamais sur un échec, même si
+    error_target n'est pas renseigné : supprimer le fichier source après un import raté
+    détruirait la seule copie qui aurait permis de corriger et de réessayer (spec §5 étape 9 —
+    "move/delete uniquement après copie vérifiée et import réussi")."""
+    if watch.post_process == PostProcessMode.delete:
+        if not success:
+            return
+        try:
+            transport.delete(ref)
+        except Exception as exc:
+            logger.info("file_watch: post-process delete failed for watch %s file %s: %s", watch.id, ref.name, exc)
+        return
     if watch.post_process != PostProcessMode.move:
         return
     target = watch.done_target if success else watch.error_target
@@ -390,7 +501,7 @@ def scan_watch(db: Session, watch: FileWatch) -> None:
             # must never roll back or block the import that already genuinely succeeded.
             db.commit()
             if watch.trigger_pipeline_run:
-                _trigger_pipeline_relaunch(db, fi, project, imported_event)
+                _trigger_pipeline_relaunch(db, fi, project, imported_event, watch)
                 db.commit()
             # §6.4/§7 — always surfaced to the per-tick digest, success or not: the email
             # alert ("à chaque détection ET à chaque relancement") needs every imported event,
@@ -482,6 +593,13 @@ def poll_due_watches() -> int:
                 except Exception:
                     logger.warning("file_watch: unhandled error scanning watch %s", watch.id, exc_info=True)
                     db.rollback()
+            # §c.12 — indépendant de `due` (pas une cadence par watch) : un passage par tick,
+            # même verrou/session que la scrutation ci-dessus.
+            try:
+                check_pending_relaunch_notifications(db)
+            except Exception:
+                logger.warning("file_watch: échec du passage de notifications de fin", exc_info=True)
+                db.rollback()
         finally:
             db.close()
         return scanned

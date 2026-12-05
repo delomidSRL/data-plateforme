@@ -20,7 +20,8 @@ from sqlalchemy.orm import Session
 from app.models.data_quality import NotificationChannel, NotificationChannelType
 from app.models.file_import import FileImport
 from app.models.file_watch import FileWatch, FileWatchEvent
-from app.models.medallion import MedallionProject
+from app.models.flow import FlowRun, MedallionDomain
+from app.models.medallion import MedallionProject, MedallionRun
 from app.services.email import send_email
 from app.services.quality_notify import decode_config
 
@@ -100,8 +101,14 @@ def notify_events(db: Session, watch: FileWatch, fi: FileImport, events: list[Fi
 
 
 def _project_email_message_for(event: FileWatchEvent) -> str:
+    """Module 21 étape 7 §c.10 — distingue les 3 cibles possibles de la relance (§b) :
+    `pipeline_flow_run_id` n'est renseigné que pour une cible domaine (un FlowRun, jamais un
+    MedallionRun) ; `pipeline_run_id` sert aux deux autres (projet = comportement historique,
+    flux = nouveau run borné)."""
     parts = [f"Fichier détecté et importé : {event.file_name} ({event.rows_imported or 0} ligne(s))."]
-    if event.pipeline_triggered:
+    if event.pipeline_triggered and event.pipeline_flow_run_id is not None:
+        parts.append(f"Run de domaine lancé automatiquement (run #{event.pipeline_flow_run_id}).")
+    elif event.pipeline_triggered:
         parts.append(f"Pipeline relancé automatiquement (run #{event.pipeline_run_id}).")
     elif event.pipeline_trigger_error:
         parts.append(f"Relance automatique du pipeline échouée : {event.pipeline_trigger_error}")
@@ -121,4 +128,54 @@ def notify_project_email(db: Session, watch: FileWatch, fi: FileImport, project:
     lines = "".join(f"<li>{_project_email_message_for(e)}</li>" for e in imported_events)
     subject = f"Data Plateforme — {project.name} : fichier détecté"
     body = f"<p>Surveillance <b>{watch.name}</b> (projet <b>{project.name}</b>) :</p><ul>{lines}</ul>"
+    send_email(project.watch_alert_email, subject, body)
+
+
+def _resolve_project_for_watch(db: Session, watch: FileWatch) -> MedallionProject | None:
+    """Petite duplication déléibérée de `file_watch.resolve_project_for_import` (même requête,
+    même doc) — l'appeler depuis ici créerait un cycle d'import (file_watch.py importe déjà
+    watch_notify.py) ; le reste du fichier a toujours résolu `project` UNE FOIS côté appelant et
+    l'a passé en paramètre, mais le cas "fin de run" (déclenché depuis domain_orchestrator.py,
+    qui ne connaît que la Watch) n'a personne d'autre pour le faire."""
+    from app.models.medallion import MedallionDataset, MedallionLayer
+
+    fi = db.get(FileImport, watch.file_import_id)
+    if fi is None or not fi.target_table:
+        return None
+    source_object = f"{fi.target_schema}.{fi.target_table}"
+    rows = (
+        db.query(MedallionDataset.project_id)
+        .filter(MedallionDataset.layer == MedallionLayer.bronze, MedallionDataset.source_id == fi.target_source_id, MedallionDataset.source_object == source_object)
+        .distinct().all()
+    )
+    project_ids = {r[0] for r in rows}
+    if len(project_ids) != 1:
+        return None
+    return db.get(MedallionProject, project_ids.pop())
+
+
+def notify_watch_run_finished(
+    db: Session, watch: FileWatch, *, domain: MedallionDomain | None = None,
+    run: MedallionRun | None = None, flow_run: FlowRun | None = None,
+) -> None:
+    """Module 21 étape 7 §c.11/§c.12 — pendant "fin de run" de `notify_project_email` (qui ne
+    couvre que détection + lancement). Réutilise la même adresse dédiée (`watch_alert_email`,
+    §7 "réutilisation... pas de nouvel écran de canaux") plutôt qu'un nouveau champ de
+    configuration — toujours celle du **projet d'origine de la Watch**, y compris pour une cible
+    domaine (`MedallionDomain` n'a pas de `watch_alert_email` propre en v1). Sans projet résolu
+    ou sans adresse configurée : no-op silencieux (jamais une erreur bruyante pour un simple
+    e-mail non configuré)."""
+    project = _resolve_project_for_watch(db, watch)
+    if project is None or not project.watch_alert_email:
+        return
+    if run is not None:
+        outcome = "réussi" if run.state.value == "success" else "échoué"
+        detail = f"run #{run.id}"
+    elif flow_run is not None and domain is not None:
+        outcome = "réussi" if flow_run.state.value == "success" else "échoué"
+        detail = f"run de domaine #{flow_run.id} (« {domain.name} »)"
+    else:
+        return
+    subject = f"Data Plateforme — {project.name} : run {outcome}"
+    body = f"<p>Surveillance <b>{watch.name}</b> (projet <b>{project.name}</b>) : le {detail} déclenché automatiquement s'est terminé — <b>{outcome}</b>.</p>"
     send_email(project.watch_alert_email, subject, body)

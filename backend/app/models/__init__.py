@@ -16,7 +16,7 @@ from app.models.data_quality import (
     DataQualityBaseline,
     DataQualityCheck, CheckType, CheckSource, CheckStatus,
 )
-from app.models.file_import import FileImport, FileImportFormat, FileImportWriteMode, FileImportStatus, ImportMode
+from app.models.file_import import FileImport, FileImportBackup, FileImportFormat, FileImportWriteMode, FileImportStatus, ImportMode
 from app.models.airflow_instance import AirflowInstance, AirflowInstanceOrigin, AirflowInstanceStatus
 from app.models.superset_instance import SupersetInstance, SupersetInstanceOrigin, SupersetInstanceStatus
 from app.models.superset_publication import SupersetPublication
@@ -54,7 +54,7 @@ __all__ = [
     "OrchestrationMode",
     "DataQualitySnapshot", "DataQualityRule", "DataQualityAlert", "AlertType", "AlertSeverity", "AlertStatus",
     "NotificationChannel", "NotificationChannelType",
-    "FileImport", "FileImportFormat", "FileImportWriteMode", "FileImportStatus", "ImportMode",
+    "FileImport", "FileImportBackup", "FileImportFormat", "FileImportWriteMode", "FileImportStatus", "ImportMode",
     "AirflowInstance", "AirflowInstanceOrigin", "AirflowInstanceStatus",
     "SupersetInstance", "SupersetInstanceOrigin", "SupersetInstanceStatus",
     "SupersetPublication",

@@ -67,6 +67,9 @@ class FlowNodeRunOut(BaseModel):
     error: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    # Module 21 étape 8 — relu depuis le MedallionRun associé (medallion_run_id) par la route,
+    # jamais stocké ici : lien "Voir dans Airflow" par nœud dans l'arbre d'un run de domaine.
+    logs_url: str | None = None
 
 
 class FlowRunOut(BaseModel):
@@ -80,7 +83,15 @@ class FlowRunOut(BaseModel):
     state: FlowRunState
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    # Module 21 étape 8 — chaîne des tentatives (reprise) ; None pour tout run qui n'est pas lui
+    # -même une reprise (100% des runs avant cette étape).
+    root_run_id: int | None = None
+    parent_run_id: int | None = None
 
 
 class FlowRunDetailOut(FlowRunOut):
     node_runs: list[FlowNodeRunOut]
+    # Module 21 étape 8 — posés par la route via domain_orchestrator.resume_eligibility, jamais
+    # stockés : évite au frontend de redupliquer la règle d'éligibilité à la reprise.
+    can_resume: bool = False
+    resume_blocked_reason: str | None = None

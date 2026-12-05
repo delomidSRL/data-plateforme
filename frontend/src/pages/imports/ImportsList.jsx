@@ -24,6 +24,7 @@ export default function ImportsList() {
   const [loading, setLoading] = useState(true);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [validating, setValidating] = useState(null);
+  const [editOnly, setEditOnly] = useState(false);
   const [watchTarget, setWatchTarget] = useState(null);
   const [reimportTargetId, setReimportTargetId] = useState(null);
   const [view, setView] = useState("imports"); // imports | watches
@@ -75,6 +76,22 @@ export default function ImportsList() {
     setImports((list) => list.map((x) => (x.id === updated.id ? updated : x)));
     if (updated.status === "awaiting_validation") setValidating(updated);
     else showToast(t("imports.reimportSuccess"));
+  };
+
+  const handleDuplicate = async (imp) => {
+    try {
+      const dup = await importsApi.duplicateImport(imp.id);
+      setImports((list) => [dup, ...list]);
+      setEditOnly(false);
+      setValidating(dup);
+    } catch (err) {
+      showToast(err.message || t("imports.duplicateFailed"));
+    }
+  };
+
+  const openModify = (imp) => {
+    setEditOnly(true);
+    setValidating(imp);
   };
 
   return (
@@ -137,7 +154,10 @@ export default function ImportsList() {
                 </td>
                 <td style={{ textAlign: "right", display: "flex", gap: 6, justifyContent: "flex-end" }}>
                   {imp.status === "awaiting_validation" && (
-                    <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => setValidating(imp)}>{t("imports.open")}</button>
+                    <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => { setEditOnly(false); setValidating(imp); }}>{t("imports.open")}</button>
+                  )}
+                  {imp.status !== "awaiting_validation" && (
+                    <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => openModify(imp)}>{t("imports.modify")}</button>
                   )}
                   {imp.status === "imported" && (
                     <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => setReimportTargetId(imp.id)}>{t("imports.reimport")}</button>
@@ -145,6 +165,7 @@ export default function ImportsList() {
                   {imp.status === "imported" && WATCHABLE_WRITE_MODES.has(imp.write_mode) && (
                     <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => setWatchTarget(imp)}>{t("watches.watchAction")}</button>
                   )}
+                  <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => handleDuplicate(imp)}>{t("imports.duplicate")}</button>
                   <button className="btn-icon" onClick={() => handleDelete(imp)} title={t("common.delete")}>{Icon.trash()}</button>
                 </td>
               </tr>
@@ -169,7 +190,7 @@ export default function ImportsList() {
             setWizardOpen(false);
             setImports((list) => [fi, ...list]);
             // Payload mode has no mapping step (§3.5) — it's already `imported`, straight in.
-            if (fi.status === "awaiting_validation") setValidating(fi);
+            if (fi.status === "awaiting_validation") { setEditOnly(false); setValidating(fi); }
             else showToast(fi.status === "imported" ? t("imports.wizard.payloadImportedToast") : t("imports.wizard.analyzeFailed"));
           }}
         />
@@ -178,11 +199,12 @@ export default function ImportsList() {
       {validating && (
         <SchemaValidationModal
           fileImport={validating}
+          editOnly={editOnly}
           onClose={() => setValidating(null)}
           onValidated={(fi) => {
             setImports((list) => list.map((x) => (x.id === fi.id ? fi : x)));
             setValidating(null);
-            showToast(t("imports.modal.running"));
+            showToast(editOnly ? t("imports.modal.saved") : t("imports.modal.running"));
           }}
         />
       )}

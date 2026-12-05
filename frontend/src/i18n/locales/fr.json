@@ -232,6 +232,9 @@
     "reimport": "Réimporter",
     "reimporting": "Réimport…",
     "open": "Ouvrir",
+    "modify": "Modifier",
+    "duplicate": "Dupliquer",
+    "duplicateFailed": "Duplication impossible.",
     "deleteFailed": "Suppression impossible.",
     "deletedToast": "Import supprimé.",
     "dropTableConfirm": "Supprimer aussi la table {{schema}}.{{table}} ?",
@@ -335,12 +338,19 @@
       "writeModeAppend": "Ajouter",
       "cancel": "Annuler",
       "validate": "Valider le schéma",
+      "saveOnly": "Enregistrer",
+      "saved": "Import mis à jour.",
       "validateFailed": "Validation impossible.",
       "invalidColumn": "Nom de colonne invalide ou en double.",
       "run": "Lancer l'import",
       "running": "Import en cours…",
       "runFailed": "Lancement impossible.",
-      "castErrorsWarning": "{{count}} valeur(s) non convertie(s) sur « {{column}} »"
+      "castErrorsWarning": "{{count}} valeur(s) non convertie(s) sur « {{column}} »",
+      "backupEnabled": "Sauvegarder une copie à chaque import réussi",
+      "backupConnection": "Connexion de sauvegarde (MinIO)",
+      "backupConnectionChoose": "Choisir une connexion…",
+      "backupPrefix": "Préfixe / dossier",
+      "backupRetention": "Rétention (nombre de copies)"
     }
   },
   "watches": {
@@ -403,7 +413,19 @@
       "stableDelay": "Délai de stabilité (secondes)",
       "controlSuffix": "Suffixe du fichier témoin",
       "writeMode": "Mode d'écriture (hérité de l'import)",
+      "postProcess": "Devenir du fichier source après un import réussi",
+      "postProcessKeep": "Conserver",
+      "postProcessMove": "Déplacer",
+      "postProcessDelete": "Supprimer",
+      "postProcessDeleteHint": "Le fichier source est supprimé uniquement après un import réussi — jamais après un échec.",
       "triggerPipelineRun": "Relancer automatiquement le pipeline (environnement dev) après chaque import réussi",
+      "relaunchTarget": "Cible de la relance",
+      "relaunchTargetProject": "Projet",
+      "relaunchTargetFlow": "Flux",
+      "relaunchTargetDomain": "Domaine",
+      "relaunchTargetProjectHint": "Relance le projet résolu automatiquement depuis l'import ({{name}}).",
+      "relaunchTargetChoose": "Choisir…",
+      "relaunchAllowProd": "Autoriser la relance en production pour ce domaine",
       "test": "Tester",
       "testing": "Test…",
       "testFailed": "Test impossible.",
@@ -742,6 +764,9 @@
       "hint": "Reçoit un e-mail à chaque fichier détecté/importé automatiquement et à chaque relancement du pipeline par une surveillance de ce projet.",
       "saved": "Adresse d'alerte enregistrée."
     },
+    "masterFlowSchedule": {
+      "label": "Planification du Master Flow"
+    },
     "noProjects": "Aucun projet médaillon.",
     "folders": {
       "new": "Nouveau dossier",
@@ -796,7 +821,16 @@
         "noEdges": "Aucune dépendance définie — tous les projets rattachés démarrent en parallèle.",
         "edgeFrom": "Depuis",
         "edgeTo": "Vers",
-        "addEdge": "Ajouter"
+        "addEdge": "Ajouter",
+        "resume": "Reprendre",
+        "resumeStarted": "Reprise lancée.",
+        "resumeBlocked": {
+          "not_failed": "Seul un run en échec peut être repris.",
+          "not_latest_attempt": "Une tentative plus récente existe déjà.",
+          "version_drifted": "Un projet a été redéployé depuis — relancez un run complet."
+        },
+        "attempt": "Tentative {{n}}",
+        "viewInAirflow": "Voir dans Airflow"
       },
       "runState": {
         "queued": "en attente",
@@ -1078,9 +1112,19 @@
         "openNewTab": "Ouvrir dans un nouvel onglet",
         "rename": "Renommer",
         "duplicate": "Dupliquer",
+        "copyTo": "Copier vers…",
         "delete": "Supprimer",
         "newCanvas": "Nouveau canvas",
         "duplicated": "Flux dupliqué."
+      },
+      "copyCanvas": {
+        "title": "Copier « {{name}} » vers…",
+        "toLayer": "Vers une autre couche de ce projet",
+        "toProject": "Vers un autre projet",
+        "chooseLayer": "Choisir une couche…",
+        "copy": "Copier",
+        "copying": "Copie…",
+        "copied": "Canvas copié."
       },
       "newCanvasModal": {
         "title": "Nouveau canvas — {{layer}}",
@@ -1274,7 +1318,10 @@
       "fileImportFailed": "Échec de l'import de ce fichier.",
       "creating": "Création…",
       "createProject": "Créer le projet",
-      "commitFailed": "Impossible de créer le projet importé."
+      "commitFailed": "Impossible de créer le projet importé.",
+      "connectionMappingTitle": "Reconnecter les connexions",
+      "connectionAlias": "{{alias}} ({{kind}})",
+      "connectionChoose": "Choisir une connexion…"
     },
     "runs": {
       "runNow": "Exécuter maintenant",
@@ -1293,6 +1340,7 @@
       "backfillTriggered": "Backfill déclenché.",
       "runTriggered": "Exécution déclenchée.",
       "triggerFailed": "Déclenchement impossible.",
+      "viewInAirflow": "Airflow",
       "state": { "queued": "En attente", "running": "En cours", "success": "Réussi", "failed": "Échoué" }
     },
     "readOnly": {

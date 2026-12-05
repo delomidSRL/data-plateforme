@@ -1,13 +1,14 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 TransportType = Literal["minio", "local"]
 PatternTypeLit = Literal["glob", "regex"]
 CompletenessLit = Literal["stable_size", "control_file", "none"]
-PostProcessLit = Literal["record_only", "move"]
+PostProcessLit = Literal["record_only", "move", "delete"]
 WriteModeLit = Literal["append", "replace"]
+RelaunchTargetLit = Literal["project", "flow", "domain"]
 
 
 class WatchBase(BaseModel):
@@ -30,6 +31,32 @@ class WatchBase(BaseModel):
     # §7 — opt-in automatic relaunch of the owning project's home/dev pipeline after a
     # successful "imported" outcome. Never prod — that stays an explicit gesture elsewhere.
     trigger_pipeline_run: bool = False
+    # Module 21 étape 7 §b — cible de la relance : "project" (défaut, comportement historique
+    # inchangé) résout toujours implicitement via resolve_project_for_import ; "flow"/"domain"
+    # exigent respectivement relaunch_flow_id/relaunch_domain_id.
+    relaunch_target_kind: RelaunchTargetLit = "project"
+    relaunch_flow_id: int | None = None
+    relaunch_domain_id: int | None = None
+    # §b.9 — "dev par défaut, prod demande une case explicite" ; ne s'applique qu'à la cible
+    # domain (project/flow passent toujours par project.home_binding, jamais prod par ce chemin).
+    relaunch_allow_prod: bool = False
+
+    @model_validator(mode="after")
+    def _relaunch_target_consistency(self):
+        if self.relaunch_target_kind == "flow":
+            if self.relaunch_flow_id is None:
+                raise ValueError("relaunch_flow_id est requis quand relaunch_target_kind='flow'.")
+            if self.relaunch_domain_id is not None:
+                raise ValueError("relaunch_domain_id doit être vide quand relaunch_target_kind='flow'.")
+        elif self.relaunch_target_kind == "domain":
+            if self.relaunch_domain_id is None:
+                raise ValueError("relaunch_domain_id est requis quand relaunch_target_kind='domain'.")
+            if self.relaunch_flow_id is not None:
+                raise ValueError("relaunch_flow_id doit être vide quand relaunch_target_kind='domain'.")
+        else:  # "project" — comportement implicite historique, aucune cible explicite
+            if self.relaunch_flow_id is not None or self.relaunch_domain_id is not None:
+                raise ValueError("relaunch_flow_id/relaunch_domain_id doivent être vides quand relaunch_target_kind='project'.")
+        return self
 
 
 class WatchCreate(WatchBase):
@@ -82,6 +109,10 @@ class WatchOut(BaseModel):
     arrival_cron: str | None = None
     arrival_grace_minutes: int | None = None
     trigger_pipeline_run: bool = False
+    relaunch_target_kind: str = "project"
+    relaunch_flow_id: int | None = None
+    relaunch_domain_id: int | None = None
+    relaunch_allow_prod: bool = False
 
     status: str
     last_poll_at: datetime | None = None
@@ -114,7 +145,9 @@ class WatchEventOut(BaseModel):
     acknowledged_at: datetime | None = None
     pipeline_triggered: bool = False
     pipeline_run_id: int | None = None
+    pipeline_flow_run_id: int | None = None
     pipeline_trigger_error: str | None = None
+    pipeline_finished_notified: bool = False
 
 
 class WatchTestCandidateOut(BaseModel):
@@ -126,6 +159,26 @@ class WatchTestCandidateOut(BaseModel):
 
 class WatchTestOut(BaseModel):
     candidates: list[WatchTestCandidateOut] = Field(default_factory=list)
+
+
+class WatchTargetProjectOut(BaseModel):
+    id: int
+    name: str
+    domain_id: int | None = None
+
+
+class WatchTargetOptionOut(BaseModel):
+    id: int
+    name: str
+
+
+class WatchTargetResolveOut(BaseModel):
+    """Module 21 étape 7 §b.9 — alimente le sélecteur de cible du tiroir de création : le projet
+    résolu implicitement (comme aujourd'hui, `resolve_project_for_import`), ses flux éligibles
+    (Master Flow du projet — suffisant pour la démo), et son domaine s'il en a un."""
+    project: WatchTargetProjectOut | None = None
+    flows: list[WatchTargetOptionOut] = Field(default_factory=list)
+    domains: list[WatchTargetOptionOut] = Field(default_factory=list)
 
 
 class WatchTestDraftIn(BaseModel):

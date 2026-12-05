@@ -15,6 +15,7 @@ import RenameFlowModal from "./RenameFlowModal.jsx";
 import DeleteFlowModal from "./DeleteFlowModal.jsx";
 import FlowParamsModal from "./FlowParamsModal.jsx";
 import FlowNodeBindingsModal from "./FlowNodeBindingsModal.jsx";
+import CopyCanvasModal from "./CopyCanvasModal.jsx";
 
 // Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
 // décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
@@ -448,6 +449,12 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
                     {Icon.flow()} {t("medallion.flowWorkspace.contextMenu.duplicate")}
                   </button>
                   <button
+                    type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                    onClick={() => { setActiveModal({ type: "copyCanvas", flow: flowById.get(contextMenu.target.flowId) }); setContextMenu(null); }}
+                  >
+                    {Icon.share()} {t("medallion.flowWorkspace.contextMenu.copyTo")}
+                  </button>
+                  <button
                     type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", color: "var(--danger)" }}
                     onClick={() => { setActiveModal({ type: "delete", flow: flowById.get(contextMenu.target.flowId) }); setContextMenu(null); }}
                   >
@@ -476,6 +483,23 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       )}
       {activeModal?.type === "delete" && (
         <DeleteFlowModal projectId={project.id} flow={activeModal.flow} flowById={flowById} onClose={() => setActiveModal(null)} onDeleted={handleFlowDeleted} />
+      )}
+      {activeModal?.type === "copyCanvas" && (
+        <CopyCanvasModal
+          project={project} flow={activeModal.flow} layers={layers}
+          onClose={() => setActiveModal(null)}
+          onCopied={(target) => {
+            setActiveModal(null);
+            if (target.id === project.id) {
+              medallionApi.listFlows(project.id).then(setFlows).catch(() => {});
+              medallionApi.listLayers(project.id).then(setLayers).catch(() => {});
+              showToast(t("medallion.flowWorkspace.copyCanvas.copied"));
+            } else {
+              showToast(t("medallion.flowWorkspace.copyCanvas.copied"));
+              navigate(`/medallion/${target.id}`);
+            }
+          }}
+        />
       )}
       {activeModal?.type === "params" && (
         <FlowParamsModal projectId={project.id} flow={activeModal.flow} onClose={() => setActiveModal(null)} />

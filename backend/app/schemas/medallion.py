@@ -115,6 +115,10 @@ class ProjectOut(BaseModel):
     workspace_parse_errors: list[dict] | None = None
     # File Watcher §7 — recipient for watch detection/auto-relaunch alerts (None = not configured).
     watch_alert_email: str | None = None
+    # Module 21 étape 1 — None pour tout projet hors domaine (100% des projets avant M21) ;
+    # lu par le frontend pour savoir si le projet se pilote par son propre Master Flow ou par
+    # le cron de son domaine (étape 7 §a).
+    domain_id: int | None = None
 
 
 class DatasetCreate(BaseModel):

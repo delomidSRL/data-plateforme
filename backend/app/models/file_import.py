@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -108,6 +108,33 @@ class FileImport(Base):
     # pré-remplir le préfixe/dossier au prochain réimport ("toujours reprendre l'emplacement
     # du dernier fichier importé") — jamais utilisé pour la ré-exécution elle-même.
     source_location: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+    # Module 21 étape 9 — politique de sauvegarde, par import (voir FileImportBackup pour
+    # l'historique des copies effectivement conservées). backup_connection_id est une FK brute
+    # vers data_sources (même idiome que archive_source_id/target_source_id ci-dessus), pas un
+    # alias ProjectConnection : FileImport n'est rattaché à aucun projet, un alias scopé-projet
+    # n'a donc pas de sens ici.
+    backup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    backup_connection_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.id", ondelete="SET NULL"), nullable=True)
+    backup_prefix: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    backup_retention: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class FileImportBackup(Base):
+    """Module 21 étape 9 — une ligne par copie de sauvegarde effectivement écrite ET vérifiée
+    (jamais une tentative échouée, voir services.file_import._apply_backup_policy) ; sert à la
+    fois d'historique et de base de calcul pour la purge par rétention (les N plus récentes de
+    CE file_import_id sont conservées, le reste purgé)."""
+    __tablename__ = "file_import_backups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_import_id: Mapped[int] = mapped_column(ForeignKey("file_imports.id", ondelete="CASCADE"), nullable=False, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    backup_path: Mapped[str] = mapped_column(String(1000), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
 
 
 class FileImportReimportEvent(Base):

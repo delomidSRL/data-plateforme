@@ -7,9 +7,27 @@ import { Icon } from "../../components/icons.jsx";
 import { Badge } from "../../components/ui/Badge.jsx";
 import { Button } from "../../components/ui/Button.jsx";
 import FlowCanvas from "./flowWorkspace/FlowCanvas.jsx";
+import ScheduleField, { describeSchedule, isValidSchedule } from "./ScheduleField.jsx";
+import RunPreflightModal from "./RunPreflightModal.jsx";
 
 const RUN_STATE_TONE = { queued: "neutral", running: "accent", success: "accent", failed: "neutral", cancelled: "neutral" };
 const NODE_STATE_TONE = { pending: "neutral", running: "accent", success: "accent", failed: "neutral", skipped: "neutral", upstream_failed: "neutral" };
+
+// Module 21 étape 8 — petite barre de Gantt inline (pas de librairie, même esprit que
+// ScheduleField.jsx/FlowCanvas.jsx) : position/largeur du nœud relatives au run entier,
+// "maintenant" comme borne droite tant que l'un ou l'autre n'est pas encore terminé.
+function ganttSpan(run, nodeRun) {
+  const runStart = run.started_at ? new Date(run.started_at).getTime() : null;
+  const nodeStart = nodeRun.started_at ? new Date(nodeRun.started_at).getTime() : null;
+  if (!runStart || !nodeStart) return null;
+  const runEnd = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
+  const nodeEnd = nodeRun.finished_at ? new Date(nodeRun.finished_at).getTime() : Date.now();
+  const total = runEnd - runStart;
+  if (total <= 0) return null;
+  const left = Math.max(0, ((nodeStart - runStart) / total) * 100);
+  const width = Math.min(100 - left, Math.max(1, ((Math.min(nodeEnd, runEnd) - nodeStart) / total) * 100));
+  return { left: `${left}%`, width: `${width}%` };
+}
 
 // Module 21 étape 6 — détail d'un domaine : rattachement de projets, canvas (FlowCanvas.jsx
 // réutilisé tel quel, affichage seulement — les mutations de nœuds/arêtes passent par les
@@ -33,6 +51,11 @@ export default function DomainDetail() {
   const [attachPid, setAttachPid] = useState("");
   const [edgeFrom, setEdgeFrom] = useState("");
   const [edgeTo, setEdgeTo] = useState("");
+  const [editingSchedule, setEditingSchedule] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const [resumePreflight, setResumePreflight] = useState(null); // { queue: [project,...], index }
   const pollRef = useRef(null);
 
   const load = async () => {
@@ -77,6 +100,21 @@ export default function DomainDetail() {
   const domainProjects = useMemo(() => Object.fromEntries(attached.map((p) => [p.id, p])), [attached]);
   const nodeRunStates = useMemo(() => Object.fromEntries((activeRun?.node_runs || []).map((nr) => [String(nr.node_id), nr.state])), [activeRun]);
   const nodeLabel = (node) => domainProjects[node.ref_project_id]?.name || `#${node.ref_project_id}`;
+
+  // Module 21 étape 8 — regroupe les runs déjà chargés par chaîne de tentatives
+  // (root_run_id ?? id lui-même), triées par id croissant dans chaque chaîne ; les chaînes sont
+  // elles-mêmes triées par activité la plus récente, même ordre que la liste plate précédente.
+  const attemptChains = useMemo(() => {
+    const chains = new Map();
+    for (const r of runs) {
+      const rootId = r.root_run_id ?? r.id;
+      if (!chains.has(rootId)) chains.set(rootId, []);
+      chains.get(rootId).push(r);
+    }
+    return [...chains.values()]
+      .map((list) => list.slice().sort((a, b) => a.id - b.id))
+      .sort((a, b) => Math.max(...b.map((r) => r.id)) - Math.max(...a.map((r) => r.id)));
+  }, [runs]);
 
   const handleAttach = async () => {
     if (!attachPid) return;
@@ -127,6 +165,22 @@ export default function DomainDetail() {
     }
   };
 
+  const openScheduleEditor = () => { setScheduleDraft(domain.schedule ?? null); setEditingSchedule(true); };
+
+  const doSaveSchedule = async () => {
+    setSavingSchedule(true);
+    try {
+      const updated = await medallionApi.updateDomain(did, { schedule: scheduleDraft });
+      setDomain(updated);
+      setEditingSchedule(false);
+      showToast(t("medallion.schedule.saved"));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
   const handleRun = async () => {
     setError("");
     try {
@@ -138,6 +192,56 @@ export default function DomainDetail() {
     } catch (err) {
       setError(err.message);
     }
+  };
+
+  const doResume = async () => {
+    setResuming(true);
+    setError("");
+    try {
+      const run = await medallionApi.resumeDomainRun(did, activeRun.id);
+      showToast(t("medallion.domains.detail.resumeStarted"));
+      const detail = await medallionApi.getDomainRun(did, run.id);
+      setActiveRun(detail);
+      setRuns((prev) => [run, ...prev]);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  // Module 21 étape 8 §5 — même garde-fou « pas d'ingestion en double » que partout ailleurs
+  // dans ce module (RunPreflightModal réutilisé tel quel) : un popup par projet qui va être
+  // rejoué (nœuds failed/upstream_failed de l'arbre affiché), avant de confirmer la reprise.
+  const projectsToRetry = (run) => {
+    const ids = new Set();
+    for (const nr of run.node_runs) {
+      if (nr.state !== "failed" && nr.state !== "upstream_failed") continue;
+      const node = graph?.nodes.find((n) => n.id === nr.node_id);
+      if (node?.ref_project_id != null) ids.add(node.ref_project_id);
+    }
+    return [...ids].map((pid) => domainProjects[pid]).filter(Boolean);
+  };
+
+  const startResume = () => {
+    const queue = projectsToRetry(activeRun);
+    if (queue.length === 0) {
+      doResume();
+      return;
+    }
+    setResumePreflight({ queue, index: 0 });
+  };
+
+  const confirmResumePreflightStep = () => {
+    setResumePreflight((state) => {
+      if (!state) return null;
+      const nextIndex = state.index + 1;
+      if (nextIndex >= state.queue.length) {
+        doResume();
+        return null;
+      }
+      return { ...state, index: nextIndex };
+    });
   };
 
   if (loading) return <div style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>{t("common.loading")}</div>;
@@ -152,6 +256,17 @@ export default function DomainDetail() {
           </button>
           <h1 className="page-title">{domain.name}</h1>
           {domain.description && <p className="page-desc">{domain.description}</p>}
+          <p className="page-desc" style={{ fontFamily: "var(--font-m)", fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+            <span>
+              {t("medallion.schedule.label")} ·{" "}
+              {domain.schedule
+                ? `${t("medallion.schedule.scheduled")} · ${describeSchedule(domain.schedule, t) || domain.schedule}`
+                : t("medallion.manual")}
+            </span>
+            {!editingSchedule && (
+              <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={openScheduleEditor}>{t("common.edit")}</button>
+            )}
+          </p>
         </div>
         <Button onClick={handleRun}>{Icon.play({ width: 12, height: 12 })} {t("medallion.domains.detail.runButton")}</Button>
       </div>
@@ -163,36 +278,86 @@ export default function DomainDetail() {
         </div>
       )}
 
+      {editingSchedule && (
+        <div className="card" style={{ padding: 16, marginBottom: 14 }}>
+          <ScheduleField value={scheduleDraft} onChange={setScheduleDraft} disabled={savingSchedule} />
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <Button className="inline" disabled={savingSchedule || (scheduleDraft != null && !isValidSchedule(scheduleDraft))} onClick={doSaveSchedule}>
+              {savingSchedule ? t("common.saving") : t("common.save")}
+            </Button>
+            <Button variant="ghost" className="inline" disabled={savingSchedule} onClick={() => setEditingSchedule(false)}>{t("common.cancel")}</Button>
+          </div>
+        </div>
+      )}
+
       {activeRun && (
         <div className="card" style={{ marginBottom: 14, padding: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
             <strong style={{ fontSize: 13 }}>{t("medallion.domains.detail.lastRun")}</strong>
             <Badge tone={RUN_STATE_TONE[activeRun.state]}>{t(`medallion.domains.runState.${activeRun.state}`)}</Badge>
+            {activeRun.state === "failed" && (
+              activeRun.can_resume ? (
+                <Button variant="ghost" className="inline" style={{ marginLeft: "auto" }} disabled={resuming} onClick={startResume}>
+                  {resuming ? t("common.saving") : t("medallion.domains.detail.resume")}
+                </Button>
+              ) : (
+                <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--text-muted)" }}>
+                  {t(`medallion.domains.detail.resumeBlocked.${activeRun.resume_blocked_reason}`)}
+                </span>
+              )
+            )}
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {activeRun.node_runs.map((nr) => {
               const node = graph?.nodes.find((n) => n.id === nr.node_id);
+              const span = ganttSpan(activeRun, nr);
               return (
-                <div key={nr.id} className="badge" style={{ display: "flex", alignItems: "center", gap: 6 }} title={nr.error || ""}>
-                  {node ? nodeLabel(node) : `#${nr.node_id}`}
+                <div key={nr.id} style={{ display: "flex", alignItems: "center", gap: 8 }} title={nr.error || ""}>
+                  <span style={{ width: 150, flexShrink: 0, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {node ? nodeLabel(node) : `#${nr.node_id}`}
+                  </span>
                   <Badge tone={NODE_STATE_TONE[nr.state]}>{t(`medallion.domains.nodeState.${nr.state}`)}</Badge>
+                  <div style={{ flex: 1, minWidth: 60, height: 8, background: "var(--border)", borderRadius: 4, position: "relative" }}>
+                    {span && <div style={{ position: "absolute", top: 0, bottom: 0, left: span.left, width: span.width, background: "var(--accent)", borderRadius: 4 }} />}
+                  </div>
+                  {nr.logs_url && (
+                    <a href={nr.logs_url} target="_blank" rel="noreferrer" className="link" style={{ fontSize: 11.5, flexShrink: 0, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
+                      {Icon.externalLink({ width: 12, height: 12 })} {t("medallion.domains.detail.viewInAirflow")}
+                    </a>
+                  )}
                 </div>
               );
             })}
           </div>
-          {runs.length > 1 && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-              {runs.map((r) => (
-                <button
-                  type="button" key={r.id} className="link" style={{ fontSize: 11.5, fontWeight: r.id === activeRun.id ? 700 : 400 }}
-                  onClick={() => medallionApi.getDomainRun(did, r.id).then(setActiveRun)}
-                >
-                  #{r.id} {t(`medallion.domains.runState.${r.state}`)}
-                </button>
+          {attemptChains.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+              {attemptChains.map((chain) => (
+                <div key={chain[0].id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+                  {chain.map((r, i) => (
+                    <span key={r.id} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      {i > 0 && <span style={{ color: "var(--text-muted)" }}>→</span>}
+                      <button
+                        type="button" className="link" style={{ fontSize: 11.5, fontWeight: r.id === activeRun.id ? 700 : 400 }}
+                        onClick={() => medallionApi.getDomainRun(did, r.id).then(setActiveRun)}
+                      >
+                        {t("medallion.domains.detail.attempt", { n: i + 1 })} #{r.id} {t(`medallion.domains.runState.${r.state}`)}
+                      </button>
+                    </span>
+                  ))}
+                </div>
               ))}
             </div>
           )}
         </div>
+      )}
+
+      {resumePreflight && (
+        <RunPreflightModal
+          project={resumePreflight.queue[resumePreflight.index]}
+          target={{ items: [] }}
+          onClose={() => setResumePreflight(null)}
+          onConfirm={confirmResumePreflightStep}
+        />
       )}
 
       <div style={{ display: "flex", gap: 14, marginBottom: 14, flexWrap: "wrap" }}>

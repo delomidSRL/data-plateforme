@@ -8,6 +8,7 @@ import { Icon } from "../../components/icons.jsx";
 import * as medallionApi from "../../api/medallion.js";
 import * as importsApi from "../../api/imports.js";
 import BundleConflictResolver from "./BundleConflictResolver.jsx";
+import ConnectionMappingFields from "./ConnectionMappingFields.jsx";
 
 const REQUIRED_BUNDLE_KEYS = ["project_name", "datasets", "structurations", "macros", "dq_flags", "bronze_hints"];
 
@@ -38,6 +39,10 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
   const [instanceId, setInstanceId] = useState("");
   const [projectName, setProjectName] = useState(initialBundle?.project_name || "");
   const [dbtProjectName, setDbtProjectName] = useState(initialBundle ? sanitizeDbtName(initialBundle.project_name) : "");
+  // Module 21 étape 10 — "reconnexion guidée des alias" : alias -> data_source_id, un par
+  // entrée de bundle.connections (toujours vide pour un bundle antérieur à cette étape, ou qui
+  // n'a traversé aucun canvas — voir ConnectionMappingFields, rendu conditionnel sur sa longueur).
+  const [connectionMapping, setConnectionMapping] = useState({});
 
   // Step 3 — re-upload source files, keyed by target_table
   const [fileByTable, setFileByTable] = useState({});
@@ -85,7 +90,9 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
       }
     : null;
 
-  const step2Valid = objectStoreId && warehouseId && instanceId && projectName.trim() && dbtProjectName.trim();
+  const bundleConnections = bundle?.connections || [];
+  const connectionsValid = bundleConnections.every((c) => connectionMapping[c.alias]);
+  const step2Valid = objectStoreId && warehouseId && instanceId && projectName.trim() && dbtProjectName.trim() && connectionsValid;
 
   // Flow-copy feature — hints the backend will carry over automatically (same-deployment
   // copy, original import still archived in payload mode — see
@@ -143,6 +150,7 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
         object_store_source_id: Number(objectStoreId),
         warehouse_source_id: Number(warehouseId),
         airflow_instance_id: Number(instanceId),
+        connection_mapping: connectionMapping,
       });
       onCreated(project);
     } catch (err) {
@@ -252,6 +260,15 @@ export default function ImportProjectWizard({ sources, instances, supersetInstan
               )}
             </select>
           </Field>
+
+          {bundleConnections.length > 0 && (
+            <div style={{ marginTop: 6 }}>
+              <ConnectionMappingFields
+                connections={bundleConnections} sources={sources} mapping={connectionMapping}
+                onChange={(alias, sourceId) => setConnectionMapping((m) => ({ ...m, [alias]: sourceId }))}
+              />
+            </div>
+          )}
 
           <div className="modal-actions">
             <Button type="button" variant="ghost" onClick={() => setStep(1)}>{t("medallion.importWizard.previous")}</Button>

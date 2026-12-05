@@ -7,13 +7,20 @@ from app.models.data_source import DataSource
 from app.models.dbt_macro import DbtMacro
 from app.models.dq_flag_registry import DqFlagRegistryEntry
 from app.models.file_import import FileImport, FileImportStatus, FileImportWriteMode, ImportMode
+from app.models.flow import Flow, FlowEdge, FlowNode, FlowParam, FlowScope, ProjectConnection, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
 from app.models.payload_structuration import PayloadStructuration
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.schemas.project_portability import (
     ExportedBronzeHint,
+    ExportedConnection,
     ExportedDataset,
     ExportedDqFlag,
+    ExportedFlow,
+    ExportedFlowEdge,
+    ExportedFlowNode,
+    ExportedFlowParam,
+    ExportedLayer,
     ExportedMacro,
     ExportedStructuration,
     ProjectExportBundle,
@@ -105,12 +112,95 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
         for f in db.query(DqFlagRegistryEntry).filter(DqFlagRegistryEntry.flag_name.in_(referenced_flag_names)).all()
     ] if referenced_flag_names else []
 
+    connections, layers, flows, flow_nodes, flow_edges, flow_params = _export_layers_and_flows(
+        db, project, local_id_by_real_id, is_subset=dataset_ids is not None,
+    )
+
     return ProjectExportBundle(
         project_name=project.name, dbt_project_name=project.dbt_project_name,
         target=project.home_binding.target.value if project.home_binding else "dev",
         description=project.description, datasets=exported_datasets, structurations=structurations,
         macros=macros, dq_flags=dq_flags, bronze_hints=bronze_hints,
+        connections=connections, layers=layers, flows=flows,
+        flow_nodes=flow_nodes, flow_edges=flow_edges, flow_params=flow_params,
     )
+
+
+def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by_real_id: dict[int, int], is_subset: bool):
+    """Module 21 étape 10 — connexions/couches/flux du bundle. Export projet entier
+    (`is_subset=False`) : tout est inclus. Export sous-ensemble (`is_subset=True` — voir
+    build_export_bundle's own `dataset_ids`) : seulement les flux qui référencent au moins un
+    dataset du sous-ensemble, et seulement les couches/connexions que CES flux référencent —
+    pas tout le projet (§3 du plan). Un nœud DATASET dont le dataset n'est, lui, pas dans le
+    sous-ensemble est omis (même esprit que le `upstream_local_ids` de ExportedDataset, déjà
+    filtré de la même façon par build_export_bundle)."""
+    connections = db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).all()
+    connection_alias_by_id = {c.id: c.alias for c in connections}
+    all_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position).all()
+    layer_name_by_id = {l.id: l.name for l in all_layers}
+    all_flows = (
+        db.query(Flow)
+        .filter(Flow.project_id == project.id, Flow.scope.in_([FlowScope.project_master, FlowScope.layer_master, FlowScope.child]))
+        .all()
+    )
+    flow_name_by_id = {f.id: f.name for f in all_flows}
+
+    if is_subset:
+        referencing_flow_ids = {
+            n.flow_id for n in db.query(FlowNode).filter(FlowNode.dataset_id.in_(local_id_by_real_id.keys())).all()
+        }
+        flows = [f for f in all_flows if f.id in referencing_flow_ids]
+        included_layer_ids = {f.layer_id for f in flows if f.layer_id}
+        layers = [l for l in all_layers if l.id in included_layer_ids]
+        included_connection_ids = {l.target_connection_id for l in layers}
+        exported_connections_objs = [c for c in connections if c.id in included_connection_ids]
+    else:
+        flows, layers, exported_connections_objs = all_flows, all_layers, connections
+
+    exported_connections = [ExportedConnection(alias=c.alias, kind=c.kind) for c in exported_connections_objs]
+    exported_layers = [
+        ExportedLayer(
+            name=l.name, role=l.role, position=l.position, connection_alias=connection_alias_by_id.get(l.target_connection_id),
+            target_schema=l.target_schema, target_prefix=l.target_prefix,
+        )
+        for l in layers
+    ]
+    exported_flows = [
+        ExportedFlow(
+            name=f.name, scope=f.scope, description=f.description, position_json=f.position_json,
+            layer_name=layer_name_by_id.get(f.layer_id), schedule=f.schedule if f.scope == FlowScope.project_master else None,
+        )
+        for f in flows
+    ]
+
+    flow_nodes_out, flow_edges_out, flow_params_out = [], [], []
+    for f in flows:
+        nodes = db.query(FlowNode).filter(FlowNode.flow_id == f.id).order_by(FlowNode.id).all()
+        # node_index_by_id ne couvre QUE les nœuds réellement exportés (celui dont le dataset
+        # est hors sous-ensemble est absent de flow_nodes_out) — une arête qui en touche un
+        # doit être omise elle aussi (voir ci-dessous), jamais recréée avec un bout manquant.
+        node_index_by_id: dict[int, int] = {}
+        for i, n in enumerate(nodes):
+            if n.dataset_id is not None and n.dataset_id not in local_id_by_real_id:
+                continue
+            flow_nodes_out.append(ExportedFlowNode(
+                flow_name=f.name, index_in_flow=i, kind=n.kind,
+                dataset_local_id=local_id_by_real_id.get(n.dataset_id) if n.dataset_id else None,
+                is_ghost=n.is_ghost, ref_flow_name=flow_name_by_id.get(n.ref_flow_id),
+                param_bindings=n.param_bindings or {}, x=n.x, y=n.y,
+            ))
+            node_index_by_id[n.id] = i
+        for e in db.query(FlowEdge).filter(FlowEdge.flow_id == f.id).all():
+            if e.from_node_id not in node_index_by_id or e.to_node_id not in node_index_by_id:
+                continue
+            flow_edges_out.append(ExportedFlowEdge(flow_name=f.name, from_index=node_index_by_id[e.from_node_id], to_index=node_index_by_id[e.to_node_id], condition=e.condition))
+        for p in db.query(FlowParam).filter(FlowParam.flow_id == f.id).all():
+            flow_params_out.append(ExportedFlowParam(
+                flow_name=f.name, name=p.name, type=p.type, default=p.default,
+                required=p.required, enum_values=p.enum_values, is_secret_ref=p.is_secret_ref,
+            ))
+
+    return exported_connections, exported_layers, exported_flows, flow_nodes_out, flow_edges_out, flow_params_out
 
 
 def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, current_user, background_tasks) -> MedallionProject:
@@ -144,33 +234,138 @@ def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, 
 
     _upsert_macros_and_flags(db, bundle)
     db.flush()
-    _materialize_bundle_datasets(db, project, bundle, payload.warehouse_source_id, warehouse, current_user.id)
+    local_to_real = _materialize_bundle_datasets(db, project, bundle, payload.warehouse_source_id, warehouse, current_user.id)
+    _materialize_bundle_flows(db, project, bundle, local_to_real, payload.connection_mapping)
 
     db.commit()
     db.refresh(project)
     return project
 
 
-def copy_flow_into_project(db: Session, bundle: ProjectExportBundle, project: MedallionProject, current_user_id: int) -> MedallionProject:
+def copy_flow_into_project(
+    db: Session, bundle: ProjectExportBundle, project: MedallionProject, current_user_id: int,
+    connection_mapping: dict[str, int] | None = None, target_layer_id: int | None = None,
+) -> MedallionProject:
     """Flow-copy feature — the "copy into an EXISTING project" destination, sibling to
     commit_import (which always creates a brand-new project). `bundle` is produced by
     build_export_bundle(..., dataset_ids=...) on the SOURCE project and inserted into
     `project` as-is. All-or-nothing: both collision checks run BEFORE any dataset is created,
-    so a blocked copy never partially applies."""
+    so a blocked copy never partially applies.
+
+    Module 21 étape 10 — `connection_mapping`/`target_layer_id` : voir FlowImportCommit's own
+    docstring (the route's payload). `project` can be the SOURCE project itself — copying a
+    child canvas to another layer of the same project (§5) goes through this exact function,
+    `target_layer_id` is what makes that meaningful (every bundle.flows entry re-attaches to
+    that one layer instead of resolving its own layer_name)."""
     warehouse_source_id = project.warehouse_source_id
     warehouse = db.get(DataSource, warehouse_source_id)
     wanted = [(ds.layer, ds.name) for ds in bundle.datasets]
 
-    _check_name_collisions(db, project, wanted)
+    _check_name_collisions(
+        db, project, wanted,
+        layer_names=[l.name for l in bundle.layers], flow_names=[f.name for f in bundle.flows if f.scope == FlowScope.child],
+    )
     _check_cross_project_table_collisions(db, project, warehouse_source_id, wanted)
 
     _upsert_macros_and_flags(db, bundle)
     db.flush()
-    _materialize_bundle_datasets(db, project, bundle, warehouse_source_id, warehouse, current_user_id)
+    local_to_real = _materialize_bundle_datasets(db, project, bundle, warehouse_source_id, warehouse, current_user_id)
+    _materialize_bundle_flows(db, project, bundle, local_to_real, connection_mapping or {}, target_layer_id=target_layer_id)
 
     db.commit()
     db.refresh(project)
     return project
+
+
+def _materialize_bundle_flows(
+    db: Session, project: MedallionProject, bundle: ProjectExportBundle,
+    local_to_real: dict[int, int], connection_mapping: dict[str, int], target_layer_id: int | None = None,
+) -> None:
+    """Shared by commit_import and copy_flow_into_project. By the time this runs, both
+    callers' own collision checks already guarantee no (project_id, name) clash on `layers`/
+    `flows` scope=child — so every entry below is a genuine create, never a reuse-by-name
+    lookup (unlike connections, see just below). Best-effort throughout, same spirit as
+    version_restore._reconcile_flows: an alias/layer/flow that can't be resolved is simply
+    skipped rather than raising, since the datasets themselves (the part that actually matters
+    for a build to run) are already safely created by the time this is called."""
+    existing_connections = {c.alias: c for c in db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).all()}
+    connection_id_by_alias: dict[str, int] = {}
+    for c in bundle.connections:
+        existing = existing_connections.get(c.alias)
+        if existing is not None:
+            # Same alias already declared on the destination project (e.g. copying into a
+            # project that already has this exact connection) — reused as-is, never asked
+            # again (§4 "si l'alias existe déjà dans le projet cible, aucune question posée").
+            connection_id_by_alias[c.alias] = existing.id
+            continue
+        data_source_id = connection_mapping.get(c.alias)
+        if data_source_id is None:
+            continue
+        new_conn = ProjectConnection(project_id=project.id, alias=c.alias, kind=c.kind, data_source_id=data_source_id)
+        db.add(new_conn)
+        db.flush()
+        connection_id_by_alias[c.alias] = new_conn.id
+
+    layer_id_by_name: dict[str, int] = {}
+    for l in bundle.layers:
+        connection_id = connection_id_by_alias.get(l.connection_alias) if l.connection_alias else None
+        if connection_id is None:
+            continue
+        new_layer = ProjectLayer(
+            project_id=project.id, name=l.name, role=l.role, position=l.position,
+            target_connection_id=connection_id, target_schema=l.target_schema, target_prefix=l.target_prefix,
+        )
+        db.add(new_layer)
+        db.flush()
+        layer_id_by_name[l.name] = new_layer.id
+
+    flow_id_by_name: dict[str, int] = {}
+    for f in bundle.flows:
+        is_project_master = f.scope == FlowScope.project_master
+        layer_id = target_layer_id if target_layer_id is not None else layer_id_by_name.get(f.layer_name)
+        new_flow = Flow(
+            project_id=project.id, scope=f.scope, name=f.name, description=f.description, position_json=f.position_json,
+            layer_id=layer_id, schedule=f.schedule if is_project_master else None,
+        )
+        db.add(new_flow)
+        db.flush()
+        flow_id_by_name[f.name] = new_flow.id
+
+    nodes_by_flow: dict[str, list[ExportedFlowNode]] = {}
+    for n in bundle.flow_nodes:
+        nodes_by_flow.setdefault(n.flow_name, []).append(n)
+    edges_by_flow: dict[str, list[ExportedFlowEdge]] = {}
+    for e in bundle.flow_edges:
+        edges_by_flow.setdefault(e.flow_name, []).append(e)
+    params_by_flow: dict[str, list[ExportedFlowParam]] = {}
+    for p in bundle.flow_params:
+        params_by_flow.setdefault(p.flow_name, []).append(p)
+
+    for flow_name, flow_id in flow_id_by_name.items():
+        node_id_by_index: dict[int, int] = {}
+        for n in nodes_by_flow.get(flow_name, []):
+            dataset_id = local_to_real.get(n.dataset_local_id) if n.dataset_local_id is not None else None
+            ref_flow_id = flow_id_by_name.get(n.ref_flow_name) if n.ref_flow_name else None
+            new_node = FlowNode(
+                flow_id=flow_id, kind=n.kind, dataset_id=dataset_id, is_ghost=n.is_ghost, ref_flow_id=ref_flow_id,
+                param_bindings=n.param_bindings or {}, x=n.x, y=n.y,
+            )
+            db.add(new_node)
+            db.flush()
+            node_id_by_index[n.index_in_flow] = new_node.id
+
+        for e in edges_by_flow.get(flow_name, []):
+            if e.from_index not in node_id_by_index or e.to_index not in node_id_by_index:
+                continue
+            db.add(FlowEdge(flow_id=flow_id, from_node_id=node_id_by_index[e.from_index], to_node_id=node_id_by_index[e.to_index], condition=e.condition))
+
+        for p in params_by_flow.get(flow_name, []):
+            db.add(FlowParam(
+                flow_id=flow_id, name=p.name, type=p.type, default=p.default,
+                required=p.required, enum_values=p.enum_values, is_secret_ref=p.is_secret_ref,
+            ))
+
+    db.flush()
 
 
 _REF_PATTERN = r"ref\(\s*(['\"]){name}\1\s*\)"
@@ -243,30 +438,54 @@ def rename_bundle_dataset(bundle: ProjectExportBundle, layer: MedallionLayer, ol
     return bundle
 
 
-def _check_name_collisions(db: Session, project: MedallionProject, wanted: list[tuple[MedallionLayer, str]]) -> None:
+def _check_name_collisions(
+    db: Session, project: MedallionProject, wanted: list[tuple[MedallionLayer, str]],
+    layer_names: list[str] | None = None, flow_names: list[str] | None = None,
+) -> None:
     """Decision actée avec l'utilisateur — un (layer, name) déjà présent dans le projet CIBLE
     bloque la copie (pas de renommage automatique silencieux) : message listant chaque
     conflit pour que l'utilisateur renomme et réessaie. `detail` est structuré
-    ({message, conflicts: [{layer, name}]}) — même convention que medallion_workspace.py — pour
-    que le frontend puisse proposer de renommer directement (voir rename_bundle_dataset)
-    plutôt que d'afficher juste une phrase."""
-    if not wanted:
-        return
-    names = {n for _, n in wanted}
-    existing = {
-        (row.layer, row.name)
-        for row in db.query(MedallionDataset.layer, MedallionDataset.name)
-        .filter(MedallionDataset.project_id == project.id, MedallionDataset.name.in_(names))
-        .all()
-    }
-    conflicts = sorted(((layer, name) for layer, name in existing if (layer, name) in set(wanted)), key=lambda c: (c[0].value, c[1]))
+    ({message, conflicts: [{kind, layer, name}]}) — même convention que medallion_workspace.py
+    — pour que le frontend puisse proposer de renommer directement (voir rename_bundle_dataset
+    pour kind="dataset" ; une couche/un flux, eux, se renomment en place côté frontend, aucune
+    route serveur n'est nécessaire — pas de SQL où réécrire la référence, voir BundleConflictResolver.jsx)
+    plutôt que d'afficher juste une phrase.
+
+    Module 21 étape 10 — `layer_names`/`flow_names` (ProjectLayer.name / Flow.name scope=child)
+    étendent la même politique, un seul 409 combiné plutôt qu'un par type pour que l'utilisateur
+    voie tous les conflits d'un coup avant de réessayer."""
+    conflicts: list[dict] = []
+
+    if wanted:
+        names = {n for _, n in wanted}
+        existing = {
+            (row.layer, row.name)
+            for row in db.query(MedallionDataset.layer, MedallionDataset.name)
+            .filter(MedallionDataset.project_id == project.id, MedallionDataset.name.in_(names))
+            .all()
+        }
+        dataset_conflicts = sorted(((layer, name) for layer, name in existing if (layer, name) in set(wanted)), key=lambda c: (c[0].value, c[1]))
+        conflicts += [{"kind": "dataset", "layer": layer.value, "name": name, "other_project": None} for layer, name in dataset_conflicts]
+
+    if layer_names:
+        existing_layers = {
+            row.name for row in db.query(ProjectLayer.name).filter(ProjectLayer.project_id == project.id, ProjectLayer.name.in_(layer_names)).all()
+        }
+        conflicts += [{"kind": "layer", "layer": None, "name": name, "other_project": None} for name in sorted(existing_layers & set(layer_names))]
+
+    if flow_names:
+        existing_flows = {
+            row.name for row in db.query(Flow.name).filter(Flow.project_id == project.id, Flow.name.in_(flow_names)).all()
+        }
+        conflicts += [{"kind": "flow", "layer": None, "name": name, "other_project": None} for name in sorted(existing_flows & set(flow_names))]
+
     if conflicts:
-        labels = ", ".join(f"{layer.value}/{name}" for layer, name in conflicts)
+        labels = ", ".join(f"{c['kind']}:{c['layer']}/{c['name']}" if c["layer"] else f"{c['kind']}:{c['name']}" for c in conflicts)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
-                "message": f"« {project.name} » a déjà un dataset du même nom dans la même couche : {labels}. Renommez-le avant de réessayer.",
-                "conflicts": [{"layer": layer.value, "name": name, "other_project": None} for layer, name in conflicts],
+                "message": f"« {project.name} » a déjà un élément du même nom : {labels}. Renommez-le avant de réessayer.",
+                "conflicts": conflicts,
             },
         )
 
@@ -307,7 +526,7 @@ def _check_cross_project_table_collisions(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "message": f"Ce projet partage l'entrepôt physique d'un autre projet qui a déjà ces tables : {labels}. Renommez le dataset concerné ou changez d'entrepôt pour l'un des deux projets.",
-                "conflicts": [{"layer": layer.value, "name": name, "other_project": other_name} for layer, name, other_name in conflicts],
+                "conflicts": [{"kind": "dataset", "layer": layer.value, "name": name, "other_project": other_name} for layer, name, other_name in conflicts],
             },
         )
 

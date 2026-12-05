@@ -84,6 +84,12 @@ export default function ProjectDetail({ readOnly = false }) {
   const [editingWatchEmail, setEditingWatchEmail] = useState(false);
   const [watchEmailDraft, setWatchEmailDraft] = useState("");
   const [savingWatchEmail, setSavingWatchEmail] = useState(false);
+  // Module 21 étape 7 §a — planification du Master Flow (orchestration_mode=flows, projet hors
+  // domaine) ; distinct de project.schedule ci-dessus (le cron Airflow natif du DAG legacy).
+  const [masterFlow, setMasterFlow] = useState(null);
+  const [editingFlowSchedule, setEditingFlowSchedule] = useState(false);
+  const [flowScheduleDraft, setFlowScheduleDraft] = useState(null);
+  const [savingFlowSchedule, setSavingFlowSchedule] = useState(false);
   const [importWizardOpen, setImportWizardOpen] = useState(false);
   const [importValidating, setImportValidating] = useState(null);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
@@ -222,6 +228,18 @@ export default function ProjectDetail({ readOnly = false }) {
     }
   };
 
+  // Module 21 étape 7 §a — charge le Master Flow pour son éditeur de planification ; readOnly
+  // (admin) n'a pas de raison de modifier un cron, et legacy n'a pas de Master Flow du tout.
+  const loadMasterFlow = async () => {
+    if (readOnly) return;
+    try {
+      const flows = await medallionApi.listFlows(id, { scope: "project_master" });
+      setMasterFlow(flows[0] ?? null);
+    } catch {
+      // best-effort — l'éditeur reste simplement masqué si ça échoue
+    }
+  };
+
   // Module 17 §5.3.1 — "Déployer sur la prod" only shows when a prod-tagged server exists
   // at all; whether THIS project already has a prod binding just changes the button's label.
   const loadPromotionEligibility = async () => {
@@ -235,7 +253,7 @@ export default function ProjectDetail({ readOnly = false }) {
     }
   };
 
-  useEffect(() => { load(); loadQuality(); loadPublications(); loadDashboards(); loadPromotionEligibility(); }, [id]);
+  useEffect(() => { load(); loadQuality(); loadPublications(); loadDashboards(); loadPromotionEligibility(); loadMasterFlow(); }, [id]);
   useEffect(() => () => { if (deployWatchTimer.current) clearTimeout(deployWatchTimer.current); }, []);
   // Switching Dev/Prod re-fetches just the canvas (row counts/test status differ per
   // binding) — everything else on the page (datasets, quality, publications...) is already
@@ -401,6 +419,22 @@ export default function ProjectDetail({ readOnly = false }) {
       showToast(err.message || t("medallion.actionFailed"));
     } finally {
       setSavingWatchEmail(false);
+    }
+  };
+
+  const openFlowScheduleEditor = () => { setFlowScheduleDraft(masterFlow.schedule ?? null); setEditingFlowSchedule(true); };
+
+  const doSaveFlowSchedule = async () => {
+    setSavingFlowSchedule(true);
+    try {
+      const updated = await medallionApi.updateFlow(id, masterFlow.id, { schedule: flowScheduleDraft });
+      setMasterFlow(updated);
+      setEditingFlowSchedule(false);
+      showToast(t("medallion.schedule.saved"));
+    } catch (err) {
+      showToast(err.message || t("medallion.actionFailed"));
+    } finally {
+      setSavingFlowSchedule(false);
     }
   };
 
@@ -687,6 +721,19 @@ export default function ProjectDetail({ readOnly = false }) {
               <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={openWatchEmailEditor}>{t("common.edit")}</button>
             )}
           </p>
+          {project.orchestration_mode === "flows" && project.domain_id == null && masterFlow && (
+            <p className="page-desc" style={{ fontFamily: "var(--font-m)", fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+              <span>
+                {t("medallion.masterFlowSchedule.label")} ·{" "}
+                {masterFlow.schedule
+                  ? `${t("medallion.schedule.scheduled")} · ${describeSchedule(masterFlow.schedule, t) || masterFlow.schedule}`
+                  : t("medallion.manual")}
+              </span>
+              {!readOnly && !editingFlowSchedule && (
+                <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={openFlowScheduleEditor}>{t("common.edit")}</button>
+              )}
+            </p>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {prodBinding && (
@@ -749,6 +796,18 @@ export default function ProjectDetail({ readOnly = false }) {
               {savingWatchEmail ? t("common.saving") : t("common.save")}
             </Button>
             <Button variant="ghost" className="inline" disabled={savingWatchEmail} onClick={() => setEditingWatchEmail(false)}>{t("common.cancel")}</Button>
+          </div>
+        </div>
+      )}
+
+      {editingFlowSchedule && (
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <ScheduleField value={flowScheduleDraft} onChange={setFlowScheduleDraft} disabled={savingFlowSchedule} />
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <Button className="inline" disabled={savingFlowSchedule || (flowScheduleDraft != null && !isValidSchedule(flowScheduleDraft))} onClick={doSaveFlowSchedule}>
+              {savingFlowSchedule ? t("common.saving") : t("common.save")}
+            </Button>
+            <Button variant="ghost" className="inline" disabled={savingFlowSchedule} onClick={() => setEditingFlowSchedule(false)}>{t("common.cancel")}</Button>
           </div>
         </div>
       )}

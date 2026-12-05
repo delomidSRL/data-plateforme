@@ -18,6 +18,7 @@ from app.schemas.flow import (
 )
 from app.schemas.medallion import RunOut
 from app.services import flow_crud, flow_graph, run_scope
+from app.services import schedule as schedule_service
 from app.api.routes.medallion import _resolve_flow_params_for_trigger, _trigger_scoped_run
 
 router = APIRouter(prefix="/api/medallion/projects", tags=["medallion-flows"])
@@ -94,6 +95,14 @@ def update_flow(pid: int, flow_id: int, payload: FlowUpdate, project: MedallionP
         flow.description = payload.description
     if payload.position_json is not None:
         flow.position_json = payload.position_json
+    if payload.schedule is not None:
+        if flow.scope != FlowScope.project_master:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="La planification n'est disponible que pour le Master Flow du projet.")
+        try:
+            schedule_service.validate_schedule(payload.schedule)
+        except schedule_service.ScheduleError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        flow.schedule = payload.schedule
     db.commit()
     db.refresh(flow)
     return flow

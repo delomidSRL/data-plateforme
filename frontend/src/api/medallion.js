@@ -15,7 +15,13 @@ export const importProject = (payload) => apiFetch(`${base}/import`, { method: "
 // copyFlowIntoProject (existing project) rather than saved to disk.
 export const getDatasetsFlow = (pid, datasetIds) => apiFetch(`${base}/${pid}/datasets/flow?ids=${datasetIds.join(",")}`);
 export const exportFlowBundle = (pid, datasetIds) => apiFetch(`${base}/${pid}/export?dataset_ids=${datasetIds.join(",")}`);
-export const copyFlowIntoProject = (targetPid, bundle) => apiFetch(`${base}/${targetPid}/import-flow`, { method: "POST", body: bundle });
+// Module 21 étape 10 — le corps n'est plus le bundle nu : `connectionMapping` (alias ->
+// data_source_id sur CE déploiement, un par bundle.connections absent du projet cible) et
+// `targetLayerId` (forcer l'attache à une couche du projet cible plutôt qu'à celle déclarée
+// par le bundle — "copier un canvas vers une autre couche", voir CopyCanvasModal.jsx) sont les
+// deux seuls ajouts — voir schemas/project_portability.py's FlowImportCommit.
+export const copyFlowIntoProject = (targetPid, bundle, connectionMapping = {}, targetLayerId = null) =>
+  apiFetch(`${base}/${targetPid}/import-flow`, { method: "POST", body: { bundle, connection_mapping: connectionMapping, target_layer_id: targetLayerId } });
 // Flow-copy — resolves a 409 collision (err.detail.conflicts, see
 // project_portability._check_name_collisions/_check_cross_project_table_collisions) in-place:
 // renames one conflicting dataset inside the not-yet-committed bundle and returns the updated
@@ -216,3 +222,5 @@ export const deleteDomainEdge = (did, edgeId) => apiFetch(`${domainsBase}/${did}
 export const runDomain = (did, environment) => apiFetch(`${domainsBase}/${did}/run`, { method: "POST", body: environment ? { environment } : {} });
 export const listDomainRuns = (did) => apiFetch(`${domainsBase}/${did}/runs`);
 export const getDomainRun = (did, runId) => apiFetch(`${domainsBase}/${did}/runs/${runId}`);
+// Module 21 étape 8 — reprise au nœud en échec.
+export const resumeDomainRun = (did, runId) => apiFetch(`${domainsBase}/${did}/runs/${runId}/resume`, { method: "POST" });

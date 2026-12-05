@@ -378,6 +378,12 @@ class MedallionVersion(Base):
     dag_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
     datasets_snapshot: Mapped[list] = mapped_column(JSONB, nullable=False)
 
+    # Module 21 étape 10 — couches/flux/nœuds/arêtes/paramètres du projet au moment du build,
+    # par nom stable (même esprit que datasets_snapshot) ; nullable, absent sur toute version
+    # antérieure à cette étape — une restauration vers l'une d'elles saute la reconciliation de
+    # flux (voir version_restore._reconcile_flows).
+    flows_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
     dag_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     dag_file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
 

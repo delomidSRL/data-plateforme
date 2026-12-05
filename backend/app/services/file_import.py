@@ -16,6 +16,7 @@ from app.db.session import SessionLocal
 from app.models.data_source import DataSource, DataSourceType
 from app.models.file_import import (
     FileImport,
+    FileImportBackup,
     FileImportFormat,
     FileImportReimportEvent,
     FileImportStatus,
@@ -161,6 +162,118 @@ def record_reimport_event(
         row_count=row_count, cast_errors=cast_errors or {}, error=error,
     ))
     db.commit()
+
+
+def _apply_backup_policy(db, fi: FileImport, file_bytes: bytes) -> None:
+    """Module 21 étape 9 — copie de sauvegarde + rétention, appelée depuis le tail commun de
+    _do_run_import/_do_run_import_payload, juste après que `status=imported` ait été atteint
+    (donc jamais sur une extraction ratée). `file_bytes` est déjà en mémoire chez l'appelant
+    (chargé par fetch_archived plus haut dans la même fonction) — pas de second fetch.
+    Best-effort : une erreur ici ne doit jamais faire échouer un import par ailleurs réussi."""
+    if not fi.backup_enabled or not fi.backup_connection_id:
+        return
+    try:
+        backup_source = db.get(DataSource, fi.backup_connection_id)
+        if backup_source is None or backup_source.type != DataSourceType.minio:
+            return
+        secret = decrypt_secret(backup_source.secret_encrypted)
+        client = connections._minio_client(backup_source.host, backup_source.port, backup_source.username, secret, backup_source.options)
+        bucket = (backup_source.options or {}).get("bucket") or "dataplateforme-bronze"
+        prefix = (fi.backup_prefix or "").strip("/")
+        # %f (microsecondes) : deux sauvegardes successives du même import peuvent survenir dans
+        # la même seconde (notamment en rafale, comme ce test le fait) — une résolution à la
+        # seconde ferait collisionner leurs clés objet et la seconde écraserait silencieusement
+        # la première dans le bucket.
+        object_name = f"{prefix}/{fi.id}/{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}_{fi.source_file_name}".lstrip("/")
+        client.put_object(bucket, object_name, io.BytesIO(file_bytes), length=len(file_bytes))
+
+        response = client.get_object(bucket, object_name)
+        try:
+            verified = hashlib.sha256(response.read()).hexdigest() == fi.checksum
+        finally:
+            response.close()
+            response.release_conn()
+        if not verified:
+            # jamais compté, jamais purgé — "purge jamais si la vérification échoue"
+            try:
+                client.remove_object(bucket, object_name)
+            except Exception:
+                pass
+            return
+
+        db.add(FileImportBackup(
+            file_import_id=fi.id, backup_path=f"{bucket}/{object_name}",
+            file_name=fi.source_file_name, file_size=fi.file_size, checksum=fi.checksum, verified=True,
+        ))
+        db.commit()
+        _purge_old_backups(db, fi, backup_source, bucket)
+    except Exception as exc:
+        logger.warning("backup policy failed for import %s: %s", fi.id, exc)
+
+
+def _purge_old_backups(db, fi: FileImport, backup_source: DataSource, bucket: str) -> None:
+    if not fi.backup_retention or fi.backup_retention <= 0:
+        return
+    rows = (
+        db.query(FileImportBackup)
+        .filter(FileImportBackup.file_import_id == fi.id)
+        .order_by(FileImportBackup.occurred_at.desc())
+        .all()
+    )
+    excess = rows[fi.backup_retention:]
+    if not excess:
+        return
+    secret = decrypt_secret(backup_source.secret_encrypted)
+    client = connections._minio_client(backup_source.host, backup_source.port, backup_source.username, secret, backup_source.options)
+    for row in excess:
+        _, object_name = row.backup_path.split("/", 1)
+        try:
+            client.remove_object(bucket, object_name)
+        except Exception:
+            continue  # objet déjà absent/inatteignable : on garde la ligne, on retentera plus tard
+        db.delete(row)
+    db.commit()
+
+
+def duplicate_import(db, fi: FileImport, current_user_id: int | None) -> FileImport:
+    """Module 21 étape 9 — duplique la configuration d'un import (même fichier archivé, lecture
+    seule, pas de nouvelle copie d'octets) avec un nom et une table cible suffixés, prête à être
+    validée/relancée indépendamment de l'original. N'hérite jamais de la politique de sauvegarde
+    ni de l'historique de réimport — une rétention doit être reconfigurée explicitement sur la
+    copie, pas héritée silencieusement."""
+    name = f"{fi.name} (copie)"
+    suffix = 1
+    while db.query(FileImport.id).filter(FileImport.name == name).first() is not None:
+        suffix += 1
+        name = f"{fi.name} (copie {suffix})"
+
+    target_table = fi.target_table
+    if target_table:
+        candidate = f"{fi.target_table}_copie"
+        n = 1
+        while db.query(FileImport.id).filter(
+            FileImport.target_source_id == fi.target_source_id,
+            FileImport.target_schema == fi.target_schema,
+            FileImport.target_table == candidate,
+        ).first() is not None:
+            n += 1
+            candidate = f"{fi.target_table}_copie{n}"
+        target_table = candidate
+
+    copy = FileImport(
+        name=name, imported_by=current_user_id,
+        source_file_name=fi.source_file_name, file_size=fi.file_size, checksum=fi.checksum, uploaded_at=fi.uploaded_at,
+        archive_source_id=fi.archive_source_id, archive_path=fi.archive_path,
+        format=fi.format, format_options=dict(fi.format_options or {}),
+        column_mapping=[dict(c) for c in (fi.column_mapping or [])], contract_hash=fi.contract_hash,
+        target_source_id=fi.target_source_id, target_schema=fi.target_schema, target_table=target_table,
+        write_mode=fi.write_mode, status=FileImportStatus.awaiting_validation,
+        import_mode=fi.import_mode, source_location=dict(fi.source_location) if fi.source_location else None,
+    )
+    db.add(copy)
+    db.commit()
+    db.refresh(copy)
+    return copy
 
 
 def fetch_object_bytes(source: DataSource, bucket: str, key: str) -> bytes:
@@ -887,6 +1000,7 @@ def _do_run_import_payload(db, fi: FileImport) -> None:
     fi.imported_at = datetime.now(timezone.utc)
     db.commit()
     record_reimport_event(db, fi, ReimportOutcome.imported, row_count=row_count)
+    _apply_backup_policy(db, fi, file_bytes)
 
 
 def run_import(file_import_id: int) -> None:
@@ -958,6 +1072,7 @@ def _do_run_import(db, fi: FileImport) -> None:
     fi.contract_hash = canonical_contract(fi.column_mapping)
     db.commit()
     record_reimport_event(db, fi, ReimportOutcome.imported, row_count=row_count, cast_errors=cast_errors)
+    _apply_backup_policy(db, fi, file_bytes)
 
 
 def watch_reimport(db, fi: FileImport, file_name: str, file_bytes: bytes) -> dict:

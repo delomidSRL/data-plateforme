@@ -60,6 +60,12 @@ class FileImportOut(BaseModel):
     # "source_id", "bucket", "key"} — absent pour un import antérieur à cette fonctionnalité.
     source_location: dict | None = None
 
+    # Module 21 étape 9 — politique de sauvegarde par import.
+    backup_enabled: bool = False
+    backup_connection_id: int | None = None
+    backup_prefix: str | None = None
+    backup_retention: int | None = None
+
 
 class ReimportFromObjectStoreRequest(BaseModel):
     """Réimport par nœud bronze — pendant local de POST /{id}/reimport : un fichier déjà posé
@@ -120,6 +126,15 @@ class FileImportUpdate(BaseModel):
     column_mapping: list[ColumnMappingEntry]
     target_table: str = Field(min_length=1, max_length=120)
     write_mode: Literal["create", "replace", "append"] = "create"
+    # Module 21 étape 9 — politique de sauvegarde par import ; absents du payload (clients plus
+    # anciens) == non modifiés aujourd'hui serait ambigu avec "remettre à false/None", donc ce
+    # PUT est traité comme la source de vérité complète de la politique, pas un patch partiel —
+    # cohérent avec le reste de cette route (column_mapping/target_table/write_mode sont déjà
+    # remplacés intégralement, jamais fusionnés).
+    backup_enabled: bool = False
+    backup_connection_id: int | None = None
+    backup_prefix: str | None = None
+    backup_retention: int | None = None
 
 
 class FileImportStatusOut(BaseModel):

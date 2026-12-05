@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Modal } from "../../components/ui/Modal.jsx";
 import { Field, Input } from "../../components/ui/Input.jsx";
@@ -6,6 +6,7 @@ import { Button } from "../../components/ui/Button.jsx";
 import { Badge } from "../../components/ui/Badge.jsx";
 import { Icon } from "../../components/icons.jsx";
 import * as importsApi from "../../api/imports.js";
+import * as sourcesApi from "../../api/sources.js";
 import { previewTableName, IDENTIFIER_RE } from "./ImportConfigFields.jsx";
 
 const TYPES = ["text", "integer", "bigint", "numeric", "boolean", "date", "timestamp", "jsonb"];
@@ -46,13 +47,21 @@ function previewCast(raw, type, dateFormat) {
   return text;
 }
 
-export default function SchemaValidationModal({ fileImport, onClose, onValidated }) {
+export default function SchemaValidationModal({ fileImport, onClose, onValidated, editOnly = false }) {
   const { t } = useTranslation();
   const [columns, setColumns] = useState(fileImport.column_mapping.map((c) => ({ ...c })));
   const [targetTable, setTargetTable] = useState(fileImport.target_table || previewTableName(fileImport.source_file_name || ""));
   const [writeMode, setWriteMode] = useState(fileImport.write_mode || "create");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  // Module 21 étape 9 — politique de sauvegarde par import.
+  const [backupEnabled, setBackupEnabled] = useState(Boolean(fileImport.backup_enabled));
+  const [backupConnectionId, setBackupConnectionId] = useState(fileImport.backup_connection_id ?? "");
+  const [backupPrefix, setBackupPrefix] = useState(fileImport.backup_prefix || "");
+  const [backupRetention, setBackupRetention] = useState(fileImport.backup_retention ?? "");
+  const [minioSources, setMinioSources] = useState([]);
+  useEffect(() => { sourcesApi.listSources().then((all) => setMinioSources(all.filter((s) => s.type === "minio"))); }, []);
 
   // Nested JSON/XML lands as a single `payload JSONB` column by default (scalar keys are
   // opt-in, unchecked) — the full mapping table has nothing to decide in the common case, so
@@ -80,7 +89,16 @@ export default function SchemaValidationModal({ fileImport, onClose, onValidated
     setBusy(true);
     setError("");
     try {
-      await importsApi.updateImport(fileImport.id, { column_mapping: columns, target_table: targetTable, write_mode: writeMode });
+      const updated = await importsApi.updateImport(fileImport.id, {
+        column_mapping: columns, target_table: targetTable, write_mode: writeMode,
+        backup_enabled: backupEnabled, backup_connection_id: backupEnabled && backupConnectionId ? Number(backupConnectionId) : null,
+        backup_prefix: backupEnabled ? (backupPrefix || null) : null,
+        backup_retention: backupEnabled && backupRetention ? Number(backupRetention) : null,
+      });
+      if (editOnly) {
+        onValidated(updated);
+        return;
+      }
       const started = await importsApi.triggerRun(fileImport.id);
       onValidated(started);
     } catch (err) {
@@ -220,10 +238,39 @@ from {{ source('imports', '${targetTable || "..."}') }}`}
         </div>
       )}
 
+      <div className="card" style={{ padding: 14, marginBottom: 16, background: "var(--bg)" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: backupEnabled ? 12 : 0 }}>
+          <input type="checkbox" checked={backupEnabled} onChange={(e) => setBackupEnabled(e.target.checked)} />
+          {t("imports.modal.backupEnabled")}
+        </label>
+        {backupEnabled && (
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ flex: "1 1 220px" }}>
+              <Field label={t("imports.modal.backupConnection")}>
+                <select className="input" value={backupConnectionId} onChange={(e) => setBackupConnectionId(e.target.value)}>
+                  <option value="">{t("imports.modal.backupConnectionChoose")}</option>
+                  {minioSources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div style={{ flex: "1 1 160px" }}>
+              <Field label={t("imports.modal.backupPrefix")}>
+                <Input value={backupPrefix} onChange={(e) => setBackupPrefix(e.target.value)} placeholder="backups" />
+              </Field>
+            </div>
+            <div style={{ flex: "0 1 140px" }}>
+              <Field label={t("imports.modal.backupRetention")}>
+                <input type="number" min={1} className="input" value={backupRetention} onChange={(e) => setBackupRetention(e.target.value)} />
+              </Field>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="modal-actions">
         <Button type="button" variant="ghost" onClick={onClose}>{t("imports.modal.cancel")}</Button>
         <Button type="button" disabled={!canValidate || busy} onClick={submit}>
-          {busy ? t("imports.modal.running") : t("imports.modal.validate")}
+          {busy ? t("imports.modal.running") : (editOnly ? t("imports.modal.saveOnly") : t("imports.modal.validate"))}
         </Button>
       </div>
     </Modal>

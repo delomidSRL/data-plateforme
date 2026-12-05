@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 
+from app.models.flow import FlowEdgeCondition, FlowNodeKind, FlowParamType, FlowScope, ProjectConnectionKind
 from app.models.medallion import LoadMode, Materialization, MedallionLayer, TransformType
 
 # Bundle format for moving one medallion project between platform deployments ("Exporter" /
@@ -64,6 +65,67 @@ class ExportedBronzeHint(BaseModel):
     auto_transferable: bool = False
 
 
+class ExportedConnection(BaseModel):
+    """Module 21 étape 10 — jamais `data_source_id` (ne résoudrait rien sur un autre
+    déploiement) : résolu au réimport via `ProjectImportCommit.connection_mapping`/
+    `copy_flow_into_project`'s `connection_mapping`, par alias (voir
+    project_portability._materialize_bundle_flows)."""
+
+    alias: str
+    kind: ProjectConnectionKind
+
+
+class ExportedLayer(BaseModel):
+    name: str
+    role: MedallionLayer
+    position: int
+    connection_alias: str | None = None
+    target_schema: str | None = None
+    target_prefix: str | None = None
+
+
+class ExportedFlow(BaseModel):
+    name: str
+    scope: FlowScope
+    description: str | None = None
+    position_json: dict | None = None
+    layer_name: str | None = None
+    schedule: str | None = None
+
+
+class ExportedFlowNode(BaseModel):
+    """`dataset_local_id` — jamais un nom : réutilise le même mécanisme de local_id déjà
+    posé pour `ExportedDataset` (cohérent avec le reste du bundle), résolu au réimport via
+    le `local_to_real` que `_materialize_bundle_datasets` construit déjà."""
+
+    flow_name: str
+    index_in_flow: int
+    kind: FlowNodeKind
+    dataset_local_id: int | None = None
+    is_ghost: bool = False
+    ref_flow_name: str | None = None
+    param_bindings: dict = Field(default_factory=dict)
+    x: float = 0.0
+    y: float = 0.0
+
+
+class ExportedFlowEdge(BaseModel):
+    flow_name: str
+    from_index: int
+    to_index: int
+    condition: FlowEdgeCondition = FlowEdgeCondition.on_success
+
+
+class ExportedFlowParam(BaseModel):
+    flow_name: str
+    name: str
+    type: FlowParamType
+    default: str | None = None
+    required: bool = False
+    enum_values: list | None = None
+    is_secret_ref: bool = False
+
+
 class ProjectExportBundle(BaseModel):
     format_version: int = 1
     project_name: str
@@ -75,6 +137,15 @@ class ProjectExportBundle(BaseModel):
     macros: list[ExportedMacro]
     dq_flags: list[ExportedDqFlag]
     bronze_hints: list[ExportedBronzeHint]
+    # Module 21 étape 10 — défaut [] : un bundle construit avant cette étape (ou par un export
+    # qui n'a trouvé aucun canvas à inclure) reste valide, import_project/copy_flow_into_project
+    # deviennent simplement des no-ops sur ces 6 listes.
+    connections: list[ExportedConnection] = Field(default_factory=list)
+    layers: list[ExportedLayer] = Field(default_factory=list)
+    flows: list[ExportedFlow] = Field(default_factory=list)
+    flow_nodes: list[ExportedFlowNode] = Field(default_factory=list)
+    flow_edges: list[ExportedFlowEdge] = Field(default_factory=list)
+    flow_params: list[ExportedFlowParam] = Field(default_factory=list)
 
 
 class ProjectImportCommit(BaseModel):
@@ -85,6 +156,27 @@ class ProjectImportCommit(BaseModel):
     warehouse_source_id: int
     airflow_instance_id: int
     superset_instance_id: int | None = None
+    # Module 21 étape 10 — "reconnexion guidée des alias" : alias (ExportedConnection.alias) ->
+    # data_source_id sur CE déploiement, un par entrée de bundle.connections. Un alias absent
+    # de cette map n'est tout simplement pas recréé (voir _materialize_bundle_flows) — aucune
+    # couche/aucun flux qui en dépendrait ne l'est non plus, best-effort comme le reste de cette
+    # réconciliation, jamais une erreur bloquante côté import lui-même.
+    connection_mapping: dict[str, int] = Field(default_factory=dict)
+
+
+class FlowImportCommit(BaseModel):
+    """Module 21 étape 10 — remplace le corps brut `ProjectExportBundle` que
+    POST /{pid}/import-flow acceptait jusqu'ici (§"copier un canvas" existant, périmètre
+    dataset uniquement) : `bundle` reste le même objet, `connection_mapping` et
+    `target_layer_id` sont les deux seuls ajouts. `target_layer_id` — optionnel : force
+    tous les flux du bundle à s'attacher à CETTE couche du projet destination plutôt qu'à
+    celle déclarée par leur propre `layer_name` (§5 "copier un canvas enfant vers une autre
+    couche" — y compris vers une couche du projet source lui-même, `project` pouvant être le
+    projet source)."""
+
+    bundle: ProjectExportBundle
+    connection_mapping: dict[str, int] = Field(default_factory=dict)
+    target_layer_id: int | None = None
 
 
 class BundleRenameRequest(BaseModel):

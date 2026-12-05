@@ -35,6 +35,10 @@ class CompletenessStrategy(str, enum.Enum):
 class PostProcessMode(str, enum.Enum):
     record_only = "record_only"
     move = "move"
+    # Module 21 étape 9 — devenir de la source après un succès : supprime le fichier source
+    # (jamais la sauvegarde elle-même, qui vit sur la connexion de backup de FileImport, pas
+    # celle du watch) une fois l'import confirmé réussi. Jamais le défaut.
+    delete = "delete"
 
 
 class FileWatchWriteMode(str, enum.Enum):
@@ -50,6 +54,16 @@ class FileWatchStatus(str, enum.Enum):
     active = "active"
     paused = "paused"
     error = "error"
+
+
+class WatchRelaunchTargetKind(str, enum.Enum):
+    """Module 21 étape 7 §b — cible de la relance automatique (`trigger_pipeline_run`).
+    `project` est le défaut ET le comportement historique (résolution implicite via
+    resolve_project_for_import, commit 356127d) ; `flow`/`domain` sont nouveaux (run borné au
+    flux choisi / run du domaine choisi)."""
+    project = "project"
+    flow = "flow"
+    domain = "domain"
 
 
 class WatchOutcome(str, enum.Enum):
@@ -113,6 +127,20 @@ class FileWatch(Base):
     # watch existant ne commence à relancer quoi que ce soit tout seul après cette migration.
     trigger_pipeline_run: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
+    # Module 21 étape 7 §b — cible de la relance (project = défaut, comportement actuel
+    # inchangé). relaunch_flow_id/relaunch_domain_id sont mutuellement exclusifs selon
+    # relaunch_target_kind (schemas/file_watch.py impose la cohérence à l'écriture).
+    relaunch_target_kind: Mapped[WatchRelaunchTargetKind] = mapped_column(
+        Enum(WatchRelaunchTargetKind, name="file_watch_relaunch_target"), default=WatchRelaunchTargetKind.project,
+        server_default="project", nullable=False,
+    )
+    relaunch_flow_id: Mapped[int | None] = mapped_column(ForeignKey("flows.id", ondelete="SET NULL"), nullable=True)
+    relaunch_domain_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_domains.id", ondelete="SET NULL"), nullable=True)
+    # §b.9 — "dev par défaut, prod demande une case explicite" : ne s'applique qu'à la cible
+    # domain (project/flow passent toujours par project.home_binding, toujours dev/home — jamais
+    # prod par ce chemin, comme aujourd'hui).
+    relaunch_allow_prod: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+
     # état
     status: Mapped[FileWatchStatus] = mapped_column(Enum(FileWatchStatus, name="file_watch_status"), default=FileWatchStatus.active, nullable=False)
     last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -161,3 +189,11 @@ class FileWatchEvent(Base):
     pipeline_triggered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     pipeline_run_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_runs.id", ondelete="SET NULL"), nullable=True)
     pipeline_trigger_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Module 21 étape 7 §b/§c — renseigné uniquement pour relaunch_target_kind="domain" (un
+    # FlowRun, jamais un MedallionRun — pipeline_run_id ne peut pas le porter). La notification
+    # de fin pour ce cas passe directement par domain_orchestrator (FlowRun.triggered_by_watch_id),
+    # pas par pipeline_finished_notified ci-dessous (qui ne couvre que project/flow).
+    pipeline_flow_run_id: Mapped[int | None] = mapped_column(ForeignKey("flow_runs.id", ondelete="SET NULL"), nullable=True)
+    # §c.12 — garde le "un coup" de la notification de fin pour une cible project/flow (poller
+    # check_pending_relaunch_notifications, indépendant du cycle de scan_watch).
+    pipeline_finished_notified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)

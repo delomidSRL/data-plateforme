@@ -12,7 +12,7 @@ from app.api.deps import get_current_user
 from app.api.deps_medallion import get_owned_domain
 from app.db.session import get_db
 from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowNodeRun, FlowRun, FlowRunTrigger, FlowScope, MedallionDomain
-from app.models.medallion import MedallionProject
+from app.models.medallion import MedallionProject, MedallionRun
 from app.models.user import User
 from app.schemas.domain import (
     DomainAttachRequest, DomainCreate, DomainOut, DomainRunRequest, DomainUpdate,
@@ -21,6 +21,7 @@ from app.schemas.domain import (
 from app.schemas.flow import FlowEdgeCreate, FlowEdgeOut, FlowGraphOut, FlowNodeCreate, FlowNodeOut
 from app.schemas.medallion import ProjectOut
 from app.services import domain_orchestrator, flow_crud
+from app.services import schedule as schedule_service
 
 router = APIRouter(prefix="/api/medallion/domains", tags=["medallion-domains"])
 
@@ -84,6 +85,10 @@ def update_domain(payload: DomainUpdate, domain: MedallionDomain = Depends(get_o
     if payload.default_environment is not None:
         domain.default_environment = payload.default_environment
     if payload.schedule is not None:
+        try:
+            schedule_service.validate_schedule(payload.schedule)
+        except schedule_service.ScheduleError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         domain.schedule = payload.schedule
     if payload.max_concurrent_runs is not None:
         domain.max_concurrent_runs = payload.max_concurrent_runs
@@ -232,8 +237,37 @@ def get_domain_run(run_id: int, domain: MedallionDomain = Depends(get_owned_doma
     if run is None or run.flow_id != flow.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run introuvable.")
     node_runs = db.query(FlowNodeRun).filter(FlowNodeRun.flow_run_id == run.id).order_by(FlowNodeRun.id).all()
+    medallion_run_ids = [nr.medallion_run_id for nr in node_runs if nr.medallion_run_id is not None]
+    logs_by_medallion_run = {}
+    if medallion_run_ids:
+        logs_by_medallion_run = {
+            mr.id: mr.logs_url for mr in db.query(MedallionRun).filter(MedallionRun.id.in_(medallion_run_ids)).all() if mr.logs_url
+        }
+    node_run_outs = []
+    for nr in node_runs:
+        out = FlowNodeRunOut.model_validate(nr)
+        out.logs_url = logs_by_medallion_run.get(nr.medallion_run_id)
+        node_run_outs.append(out)
+    can_resume, resume_blocked_reason = domain_orchestrator.resume_eligibility(db, run)
     return FlowRunDetailOut(
         id=run.id, flow_id=run.flow_id, environment=run.environment, trigger=run.trigger,
         triggered_by=run.triggered_by, state=run.state, started_at=run.started_at, finished_at=run.finished_at,
-        node_runs=[FlowNodeRunOut.model_validate(nr) for nr in node_runs],
+        root_run_id=run.root_run_id, parent_run_id=run.parent_run_id,
+        node_runs=node_run_outs, can_resume=can_resume, resume_blocked_reason=resume_blocked_reason,
     )
+
+
+@router.post("/{did}/runs/{run_id}/resume", response_model=FlowRunOut, status_code=status.HTTP_201_CREATED)
+def resume_domain_run(
+    run_id: int, domain: MedallionDomain = Depends(get_owned_domain),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    flow = _get_domain_flow(db, domain)
+    run = db.get(FlowRun, run_id)
+    if run is None or run.flow_id != flow.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run introuvable.")
+    try:
+        return domain_orchestrator.resume_domain_run(db, run, triggered_by=current_user.id)
+    except domain_orchestrator.DomainOrchestratorError as exc:
+        code = status.HTTP_409_CONFLICT if exc.code in ("max_concurrent_runs", "not_latest_attempt") else status.HTTP_422_UNPROCESSABLE_ENTITY
+        raise HTTPException(status_code=code, detail={"code": exc.code, "message": exc.message}) from exc

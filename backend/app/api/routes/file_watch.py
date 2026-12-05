@@ -10,11 +10,18 @@ from app.api.deps import get_current_user, require_admin
 from app.db.session import get_db
 from app.models.data_source import DataSource, DataSourceType
 from app.models.file_import import FileImport
-from app.models.file_watch import FileWatch, FileWatchEvent, FileWatchStatus, FileWatchWriteMode, WatchOutcome, WatchPatternType
+from app.models.file_watch import (
+    FileWatch, FileWatchEvent, FileWatchStatus, FileWatchWriteMode, WatchOutcome, WatchPatternType, WatchRelaunchTargetKind,
+)
+from app.models.flow import Flow, FlowScope, MedallionDomain
 from app.models.user import User
-from app.schemas.file_watch import WatchCreate, WatchEventOut, WatchOut, WatchTestCandidateOut, WatchTestDraftIn, WatchTestOut, WatchUpdate
+from app.schemas.file_watch import (
+    WatchCreate, WatchEventOut, WatchOut, WatchTargetOptionOut, WatchTargetProjectOut,
+    WatchTargetResolveOut, WatchTestCandidateOut, WatchTestDraftIn, WatchTestOut, WatchUpdate,
+)
 from app.services import watch_transport
-from app.services.file_watch import _is_complete, sla_view, validate_cron_expr
+from app.services.cron import validate_cron_expr
+from app.services.file_watch import _is_complete, resolve_project_for_import, sla_view, validate_relaunch_target
 from app.services.watch_transport import WatchTransportError
 
 router = APIRouter(prefix="/api/watches", tags=["watches"])
@@ -60,6 +67,10 @@ def _validate_common(payload, db: Session) -> None:
             validate_cron_expr(payload.arrival_cron)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    try:
+        validate_relaunch_target(db, payload.relaunch_target_kind, payload.relaunch_flow_id, payload.relaunch_domain_id, payload.transport, payload.location)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 @router.get("/", response_model=list[WatchOut])
@@ -92,6 +103,9 @@ def create_watch(payload: WatchCreate, db: Session = Depends(get_db), current_us
         write_mode=FileWatchWriteMode(payload.write_mode),
         arrival_cron=payload.arrival_cron, arrival_grace_minutes=payload.arrival_grace_minutes,
         trigger_pipeline_run=payload.trigger_pipeline_run,
+        relaunch_target_kind=WatchRelaunchTargetKind(payload.relaunch_target_kind),
+        relaunch_flow_id=payload.relaunch_flow_id, relaunch_domain_id=payload.relaunch_domain_id,
+        relaunch_allow_prod=payload.relaunch_allow_prod,
         status=FileWatchStatus.active,
     )
     db.add(watch)
@@ -140,6 +154,27 @@ def test_watch_draft(payload: WatchTestDraftIn, db: Session = Depends(get_db), _
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Listage impossible : {exc}")
 
 
+@router.get("/resolve-target", response_model=WatchTargetResolveOut)
+def resolve_watch_target(file_import_id: int = Query(...), db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Module 21 étape 7 §b.9 — alimente le sélecteur de cible du tiroir de création : réutilise
+    `resolve_project_for_import` (même résolution implicite que la cible `project` historique)
+    pour proposer un Master Flow (seule forme de cible "flux" supportée, cf.
+    validate_relaunch_target) et le domaine du projet s'il en a un."""
+    fi = db.get(FileImport, file_import_id)
+    if fi is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Import introuvable.")
+    project = resolve_project_for_import(db, fi)
+    if project is None:
+        return WatchTargetResolveOut()
+    flows = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.project_master).all()
+    domains = [db.get(MedallionDomain, project.domain_id)] if project.domain_id is not None else []
+    return WatchTargetResolveOut(
+        project=WatchTargetProjectOut(id=project.id, name=project.name, domain_id=project.domain_id),
+        flows=[WatchTargetOptionOut(id=f.id, name=f.name) for f in flows],
+        domains=[WatchTargetOptionOut(id=d.id, name=d.name) for d in domains if d is not None],
+    )
+
+
 @router.get("/{watch_id}", response_model=WatchOut)
 def get_watch(watch_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     return _watch_out(db, _get_watch(db, watch_id))
@@ -166,6 +201,10 @@ def update_watch(watch_id: int, payload: WatchUpdate, db: Session = Depends(get_
     watch.arrival_cron = payload.arrival_cron
     watch.arrival_grace_minutes = payload.arrival_grace_minutes
     watch.trigger_pipeline_run = payload.trigger_pipeline_run
+    watch.relaunch_target_kind = WatchRelaunchTargetKind(payload.relaunch_target_kind)
+    watch.relaunch_flow_id = payload.relaunch_flow_id
+    watch.relaunch_domain_id = payload.relaunch_domain_id
+    watch.relaunch_allow_prod = payload.relaunch_allow_prod
     db.commit()
     db.refresh(watch)
     return _watch_out(db, watch)
