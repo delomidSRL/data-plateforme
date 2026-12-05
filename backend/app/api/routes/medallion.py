@@ -913,7 +913,9 @@ async def get_run_node_status(run_id: int, db: Session = Depends(get_db), projec
             )
 
         if run.state in (RunState.success, RunState.failed):
-            run.node_plan = {**node_plan, "results": {k: v.model_dump() for k, v in result.items()}}
+            # mode="json" : started_at/finished_at (point 5) sont des datetime — JSONB/psycopg
+            # n'accepte que du JSON déjà sérialisé (str ISO 8601), jamais un objet datetime brut.
+            run.node_plan = {**node_plan, "results": {k: v.model_dump(mode="json") for k, v in result.items()}}
             db.commit()
 
     return RunNodeStatusOut(run_id=run.id, run_state=run.state, nodes=result)
