@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.data_source import DataSource
 from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, OrchestrationMode, TransformType
+from app.services import payload_structure
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 _env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), keep_trailing_newline=True)
@@ -331,7 +332,18 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
     """Module 21 étape 4 — équivalent de `render_dag()` pour `orchestration_mode='flows'` :
     un `TaskGroup` par ProjectLayer, imbriquant un `TaskGroup` par canvas enfant, avec un seul
     `run_dbt` par canvas (`--select` explicite) plutôt qu'un par couche entière. Réutilise tous
-    les helpers de ce module tels quels — aucun dupliqué."""
+    les helpers de ce module tels quels — aucun dupliqué.
+
+    Réorganisation Erasmus / §0 — `01_unpacked_<x>`/`02_typed_<x>` d'un bronze payload-structuré
+    ne sont jamais des `MedallionDataset` (`payload_structure.render_unpacked_typed_models` les
+    écrit directement sous `models/silver/`) : sans ce qui suit, aucun canvas ne les sélectionne
+    jamais en mode flows (`canvas_models` ne connaît que de vrais datasets), alors qu'en mode
+    legacy le `--select silver` à plat de `dag.py.j2` les ramassait sans distinction. Résolu une
+    fois ici (`structured_bronze_ids`), consommé par `_structuration_model_names` ci-dessous pour
+    chaque canvas bronze."""
+    structured = payload_structure.bulk_structured(db, datasets)
+    structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
+
     by_id = {d.id: d for d in datasets}
     datasets_by_flow_id: dict[int, list[MedallionDataset]] = {}
     for d in datasets:
@@ -379,11 +391,14 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
                     # perdre (voir le fallback des datasets orphelins plus bas, qui garantit que
                     # cette liste n'est vide QUE si ce canvas n'a vraiment aucun dataset bronze).
                     continue
-                canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": bronze_ctx, "dbt_models": [], "ml_nodes": []})
+                canvases_ctx.append({
+                    "safe_name": canvas_safe, "bronze_datasets": bronze_ctx, "dbt_models": [], "ml_nodes": [],
+                    "structuration_models": _structuration_model_names(canvas_datasets, structured_bronze_ids),
+                })
             else:
                 dbt_models = sorted({d.dbt_model_name for d in canvas_datasets if d.transform_type == TransformType.dbt and d.dbt_model_name})
                 ml_ctx = _ml_ctx([d for d in canvas_datasets if d.transform_type == TransformType.python], by_id)
-                canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": [], "dbt_models": dbt_models, "ml_nodes": ml_ctx})
+                canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": [], "dbt_models": dbt_models, "ml_nodes": ml_ctx, "structuration_models": []})
 
         # Datasets orphelins (flow_id absent/invalide — tout dataset créé hors du flux
         # flow_crud.* depuis l'Étape 1, cf. dbt_project.py::_resolve_schema même logique) :
@@ -395,6 +410,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
             target = canvases_ctx[0]
             if role == MedallionLayer.bronze:
                 target["bronze_datasets"] += _bronze_ctx(orphans)
+                target["structuration_models"] = sorted(set(target["structuration_models"]) | set(_structuration_model_names(orphans, structured_bronze_ids)))
             else:
                 target["dbt_models"] = sorted(set(target["dbt_models"]) | {d.dbt_model_name for d in orphans if d.transform_type == TransformType.dbt and d.dbt_model_name})
                 target["ml_nodes"] += _ml_ctx([d for d in orphans if d.transform_type == TransformType.python], by_id)
@@ -406,9 +422,13 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
                 "safe_name": f"{_safe_identifier(role.value)}_default",
                 "bronze_datasets": [], "ml_nodes": _ml_ctx([d for d in orphans if d.transform_type == TransformType.python], by_id),
                 "dbt_models": sorted({d.dbt_model_name for d in orphans if d.transform_type == TransformType.dbt and d.dbt_model_name}),
+                "structuration_models": [],
             })
         elif orphans:
-            canvases_ctx.append({"safe_name": f"{_safe_identifier(role.value)}_default", "bronze_datasets": _bronze_ctx(orphans), "dbt_models": [], "ml_nodes": []})
+            canvases_ctx.append({
+                "safe_name": f"{_safe_identifier(role.value)}_default", "bronze_datasets": _bronze_ctx(orphans), "dbt_models": [], "ml_nodes": [],
+                "structuration_models": _structuration_model_names(orphans, structured_bronze_ids),
+            })
 
         if not canvases_ctx:
             continue
@@ -442,6 +462,20 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
 
     compile(rendered, filename=f"{ctx['dag_id']}.py", mode="exec")
     return rendered
+
+
+def _structuration_model_names(bronze_datasets: list[MedallionDataset], structured_bronze_ids: set[int]) -> list[str]:
+    """Réorganisation Erasmus / §0 — les deux modèles dbt physiques qu'un bronze
+    payload-structuré génère toujours (`payload_structure.render_unpacked_typed_models`),
+    peu importe qu'un `MedallionDataset` existe en aval pour les `ref()`. Seule fonction qui
+    nomme ces modèles pour le rendu du DAG — `run_scope._add_structuration_stages` les nomme
+    séparément (même convention littérale) pour le statut par nœud, les deux ne pouvant pas
+    diverger puisqu'ils dérivent tous les deux du même `bronze.name`."""
+    return sorted(
+        name
+        for d in bronze_datasets if d.id in structured_bronze_ids
+        for name in (f"01_unpacked_{d.name}", f"02_typed_{d.name}")
+    )
 
 
 def _bronze_ctx(bronze_datasets: list[MedallionDataset]) -> list[dict]:

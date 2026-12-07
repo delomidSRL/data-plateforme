@@ -11,6 +11,7 @@ script autonome, même patron `check()` que les autres fichiers de ce dossier.
 Usage : .venv/Scripts/python.exe tests/test_flows_compilation.py   (depuis backend/)
 """
 import sys
+import uuid
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -20,22 +21,38 @@ from app.db.session import SessionLocal  # noqa: E402
 from app.models.data_source import DataSource  # noqa: E402
 from app.models.flow import Flow, FlowScope, ProjectLayer  # noqa: E402
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, OrchestrationMode  # noqa: E402
-from app.services import dag_render, flow_crud, run_scope  # noqa: E402
+from app.models.payload_structuration import PayloadStructuration  # noqa: E402
+from app.models.project_environment_binding import ProjectEnvironmentBinding  # noqa: E402
+from app.schemas.medallion import DatasetCreate  # noqa: E402
+from app.services import dag_render, flow_crud, medallion_crud, run_scope  # noqa: E402
 
 failures: list[str] = []
 
 
-def check(name: str, cond: bool) -> None:
+def check(name: str, cond: bool, detail: str = "") -> None:
     status = "OK" if cond else "FAIL"
     if not cond:
         failures.append(name)
-    print(f"[{status}] {name}")
+    print(f"[{status}] {name}" + (f" — {detail}" if detail and not cond else ""))
 
 
 def main() -> int:
     db = SessionLocal()
+    suffix_s0 = uuid.uuid4().hex[:8]
     try:
-        project = db.query(MedallionProject).filter(MedallionProject.orchestration_mode == OrchestrationMode.legacy).first()
+        # `.join(is_home)` écarte les projets orphelins sans home binding (bug de données
+        # préexistant, documenté dans ETAT-IMPLEMENTATION.md §5 — pas de notre ressort ici, juste
+        # à ne pas laisser un projet pareil faire échouer ce test au hasard de l'ordre renvoyé par
+        # Postgres) ; `.having(count(dataset) > 0)` écarte de même les quelques projets de test
+        # entièrement vides (aucun bronze/silver/gold), sur lesquels les checks de TaskGroup
+        # ci-dessous n'ont simplement rien à vérifier.
+        project = (
+            db.query(MedallionProject)
+            .join(ProjectEnvironmentBinding, (ProjectEnvironmentBinding.project_id == MedallionProject.id) & ProjectEnvironmentBinding.is_home)
+            .join(MedallionDataset, MedallionDataset.project_id == MedallionProject.id)
+            .filter(MedallionProject.orchestration_mode == OrchestrationMode.legacy)
+            .first()
+        )
         check("au moins un projet legacy disponible pour le test", project is not None)
         if project is None:
             return 1
@@ -69,6 +86,69 @@ def main() -> int:
             check(f"un TaskGroup pour la couche « {layer.name} » (rôle {layer.role.value})", marker in rendered)
         check("dbt_deps/dbt_seed toujours hors TaskGroup, en tête", rendered.index("dbt_deps = BashOperator") < rendered.index("with TaskGroup("))
         check("dbt_test final toujours présent", "task_id=\"dbt_test\"" in rendered)
+
+        # --- Réorganisation Erasmus / §0 : un bronze payload-structuré doit voir ses modèles
+        # 01_unpacked_<x>/02_typed_<x> (jamais des MedallionDataset) sélectionnés par SON canvas
+        # bronze, et ce run_dbt doit précéder le canvas silver qui en dépend — flush seulement
+        # (jamais commit, voir db.rollback() en fin de fichier), donc aucun nettoyage requis.
+        bronze_layer = next(l for l in layers if l.role == MedallionLayer.bronze)
+        silver_layer = next(l for l in layers if l.role == MedallionLayer.silver)
+        bronze_canvas = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.child, Flow.layer_id == bronze_layer.id).first()
+        silver_canvas = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.child, Flow.layer_id == silver_layer.id).first()
+        check("setup §0 : un canvas bronze existe", bronze_canvas is not None)
+        check("setup §0 : un canvas silver existe", silver_canvas is not None)
+        if bronze_canvas is not None and silver_canvas is not None:
+            structured_name = f"structured_{suffix_s0}"
+            structured_bronze = medallion_crud.create_dataset_internal(db, project, DatasetCreate(
+                layer=MedallionLayer.bronze, name=structured_name, source_id=project.warehouse_source_id,
+                source_object="imports.whatever", load_mode="full", flow_id=bronze_canvas.id,
+            ))
+            db.add(PayloadStructuration(dataset_id=structured_bronze.id, column_mapping=[], contract_hash=f"hash_{suffix_s0}"))
+            db.flush()
+            silver_consumer = medallion_crud.create_dataset_internal(db, project, DatasetCreate(
+                layer=MedallionLayer.silver, name=f"consumer_{suffix_s0}", dbt_model_name=f"consumer_{suffix_s0}",
+                sql="select 1", upstream_dataset_ids=[], flow_id=silver_canvas.id,
+            ))
+            db.flush()
+
+            datasets_s0 = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
+            rendered_s0 = dag_render.render_dag_flows(db, project, datasets_s0, object_store)
+
+            unpacked_name = f"01_unpacked_{structured_name}"
+            typed_name = f"02_typed_{structured_name}"
+            check("§0 : 01_unpacked_<x> apparaît dans le DAG rendu", unpacked_name in rendered_s0)
+            check("§0 : 02_typed_<x> apparaît dans le DAG rendu", typed_name in rendered_s0)
+
+            bronze_safe_s0 = f"{dag_render._safe_identifier('bronze')}_{dag_render._safe_identifier(bronze_canvas.name)}_{bronze_canvas.id}"
+            silver_safe_s0 = f"{dag_render._safe_identifier('silver')}_{dag_render._safe_identifier(silver_canvas.name)}_{silver_canvas.id}"
+            bronze_group_pos = rendered_s0.find(f'group_id="{bronze_safe_s0}"')
+            silver_group_pos = rendered_s0.find(f'group_id="{silver_safe_s0}"')
+            structuration_pos = rendered_s0.find(unpacked_name)
+            check("§0 : setup — canvas bronze/silver retrouvés dans le rendu", bronze_group_pos != -1 and silver_group_pos != -1)
+            check("§0 : le run_dbt de structuration est DANS le TaskGroup bronze (pas avant)", bronze_group_pos < structuration_pos < silver_group_pos)
+            check(
+                "§0 : le run_dbt de structuration précède bien le canvas silver qui en dépend",
+                structuration_pos != -1 and silver_group_pos != -1 and structuration_pos < silver_group_pos,
+            )
+
+            # run_scope/flow_task_group_prefix_map : l'état par nœud (bouton RUN) doit pointer
+            # vers le MÊME run_dbt préfixé, jamais le nom plat legacy "dbt_run_silver".
+            task_prefixes_s0 = dag_render.flow_task_group_prefix_map(db, project, datasets_s0)
+            bronze_prefix_s0 = task_prefixes_s0.get(structured_bronze.id)
+            check("§0 : le bronze structuré a bien un préfixe de canvas (mode flows)", bronze_prefix_s0 is not None)
+            full_scope_s0 = run_scope.compute_full_scope(datasets_s0, {structured_bronze.id}, task_prefixes_s0)
+            expected_task_id = f"{bronze_prefix_s0}.run_dbt"
+            check(
+                f"§0 : node_task_map[silver-unpacked-{structured_bronze.id}] == {expected_task_id}",
+                full_scope_s0["nodes"].get(f"silver-unpacked-{structured_bronze.id}") == expected_task_id,
+                full_scope_s0["nodes"].get(f"silver-unpacked-{structured_bronze.id}"),
+            )
+            check(
+                f"§0 : node_task_map[silver-typed-{structured_bronze.id}] == {expected_task_id}",
+                full_scope_s0["nodes"].get(f"silver-typed-{structured_bronze.id}") == expected_task_id,
+                full_scope_s0["nodes"].get(f"silver-typed-{structured_bronze.id}"),
+            )
+            check("§0 : ce task_id préfixé est bien celui du canvas bronze dans le DAG rendu", expected_task_id.endswith(".run_dbt") and bronze_safe_s0 in expected_task_id)
 
         # Un projet laissé en legacy doit continuer à passer par render_dag_for_project ->
         # render_dag() (jamais render_dag_flows) — vérifié indirectement par

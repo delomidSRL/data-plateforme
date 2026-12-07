@@ -66,6 +66,27 @@ with DAG(
                 },
             )
 {% endfor %}
+{% if layer.role == "bronze" and canvas.structuration_models %}
+            # Réorganisation Erasmus / §0 — 01_unpacked_<x>/02_typed_<x> d'un bronze
+            # payload-structuré ne sont pas des MedallionDataset : aucun canvas ne les
+            # sélectionnait jamais en mode flows (contrairement à l'ancien --select silver à
+            # plat du mode legacy, qui ramassait tout models/silver/ sans distinction). Un seul
+            # run_dbt par canvas BRONZE, juste après ses ingest_bronze — tout canvas silver qui
+            # lit un 02_typed_<x> démarre déjà après lui par le seul ordre des TaskGroup de
+            # couche (bronze >> silver), jamais par un ref() dbt réellement suivi ici.
+            run_dbt_{{ canvas.safe_name }} = PythonOperator(
+                task_id="run_dbt",
+                python_callable=run_dbt,
+                trigger_rule=TriggerRule.NONE_FAILED,
+                op_kwargs={
+                    "dbt_bin": DBT_BIN, "project_dir": DBT_PROJECT_DIR, "profiles_dir": DBT_PROJECT_DIR,
+                    "dbt_target": "{{ project.target.value }}", "subcommand": "run", "layer": "silver",
+                    "canvas_models": {{ canvas.structuration_models | tojson }},
+                    "progress_file": "dp_progress_{{ canvas.safe_name }}.jsonl", "result_snapshot": "dp_results_{{ canvas.safe_name }}.json",
+                },
+            )
+            [{% for b in canvas.bronze_datasets %}bronze_{{ b.safe_name }}{{ ", " if not loop.last }}{% endfor %}] >> run_dbt_{{ canvas.safe_name }}
+{% endif %}
 {% if layer.role != "bronze" %}
             # Module 21 étape 4 §7/§8 — un seul run_dbt par canvas (pas par couche entière),
             # `canvas_models` fige la sélection statique de CE canvas ; `trigger_rule=

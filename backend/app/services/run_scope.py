@@ -83,13 +83,22 @@ def _add_dataset_to_maps(
 def _add_structuration_stages(
     bronze: MedallionDataset, stages: list[str],
     silver_models: set[str], node_task_map: dict[str, str], node_model_map: dict[str, str],
+    task_prefixes: dict[int, str] | None = None,
 ) -> None:
+    """Réorganisation Erasmus / §0 — pour un projet `orchestration_mode='flows'`, le task_id
+    réel de `01_unpacked_<x>`/`02_typed_<x>` n'est plus `dbt_run_silver` (qui n'existe pas dans
+    ce DAG) mais le `run_dbt` que `render_dag_flows` ajoute DANS le TaskGroup du canvas BRONZE
+    qui porte `bronze` lui-même (dag_flows.py.j2) — le même préfixe que celui déjà résolu pour
+    ce dataset bronze par `flow_task_group_prefix_map` (jamais un second calcul séparé, pour
+    qu'il soit structurellement impossible que les deux divergent). `task_prefixes` absent/{}` —
+    legacy, ou bronze non résolu dans un canvas — : nom plat `dbt_run_silver` inchangé."""
+    group_prefix = (task_prefixes or {}).get(bronze.id)
     for s in stages:
         prefix = STAGE_PREFIX[s]
         model_name = f"{prefix}_{bronze.name}"
         node_key = f"silver-{s}-{bronze.id}"
         silver_models.add(model_name)
-        node_task_map[node_key] = "dbt_run_silver"
+        node_task_map[node_key] = f"{group_prefix}.run_dbt" if group_prefix else "dbt_run_silver"
         node_model_map[node_key] = model_name
 
 
@@ -110,7 +119,7 @@ def compute_full_scope(
     for d in datasets:
         _add_dataset_to_maps(d, node_task_map, node_model_map, task_prefixes)
         if d.layer == MedallionLayer.bronze and d.id in structured_bronze_ids:
-            _add_structuration_stages(d, ["unpacked", "typed"], silver_models, node_task_map, node_model_map)
+            _add_structuration_stages(d, ["unpacked", "typed"], silver_models, node_task_map, node_model_map, task_prefixes)
     return {"nodes": node_task_map, "models": node_model_map}
 
 
@@ -144,7 +153,7 @@ def compute_run_scope(
     if stage:
         # Direct click on a synthetic stage node itself — only as far as that one stage.
         stages = ["unpacked"] if stage == "unpacked" else ["unpacked", "typed"]
-        _add_structuration_stages(dataset, stages, silver_models, node_task_map, node_model_map)
+        _add_structuration_stages(dataset, stages, silver_models, node_task_map, node_model_map, task_prefixes)
         target_layer = "silver"
         target_key = f"structuration:{dataset.id}:{stage}"
     else:
@@ -152,7 +161,7 @@ def compute_run_scope(
         # bronze it (transitively) reads — dbt's ref('02_typed_<name>') already requires it.
         for b in closure:
             if b.layer == MedallionLayer.bronze and b.id in structured_bronze_ids:
-                _add_structuration_stages(b, ["unpacked", "typed"], silver_models, node_task_map, node_model_map)
+                _add_structuration_stages(b, ["unpacked", "typed"], silver_models, node_task_map, node_model_map, task_prefixes)
         target_layer = dataset.layer.value
         target_key = f"dataset:{dataset.id}"
 
