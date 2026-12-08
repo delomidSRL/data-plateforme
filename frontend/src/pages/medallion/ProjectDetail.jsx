@@ -591,13 +591,20 @@ export default function ProjectDetail({ readOnly = false }) {
   // real silver dataset, upstream already checked and a starter SELECT already pointed at
   // this exact typed table (not 05_validated like referenceSnippetFor elsewhere — the
   // engineer explicitly wants 02_typed, the pre-standardization shape, here).
-  const openStandardizedDataset = (bronzeId, bronzeName) => {
+  //
+  // Réorganisation Erasmus / §0 — called either with the bronze's own (id, name) when 02_typed
+  // is still a synthetic preview node (contract not yet resaved since this fix), or with the
+  // real 02_typed dataset's own (id, name) once it's a real silver row — same convention
+  // openAnnotatedDataset/openValidatedDataset/openQuarantineDataset already use one stage later
+  // (strip the known prefix if present; a no-op for the bare bronze name).
+  const openStandardizedDataset = (upstreamId, name) => {
+    const bronzeName = name.replace(/^02_typed_/, "");
     setPanel({
       defaultLayer: "silver",
       prefill: {
         name: `03_standardized_${bronzeName}`,
         dbtModelName: `03_standardized_${bronzeName}`,
-        upstreamIds: [bronzeId],
+        upstreamIds: [upstreamId],
         sql: `SELECT *\nFROM {{ ref('02_typed_${bronzeName}') }}\n`,
       },
     });

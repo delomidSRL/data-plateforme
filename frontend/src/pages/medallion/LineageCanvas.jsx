@@ -377,14 +377,24 @@ export default function LineageCanvas({
             // these are real, registered silver datasets (each created via the previous stage's
             // own "+"), not an instant preview — detected by name, the same
             // "<prefix>_<bronze>" convention used throughout this feature.
-            previewStageLabel: n.layer === "silver" && n.name.startsWith("03_standardized_") ? "standardized"
+            // Réorganisation Erasmus / §0 — 01_unpacked_/02_typed_ rejoignent ce même motif
+            // depuis qu'ils peuvent être de vraies lignes silver (update_dataset_structuration) ;
+            // tant qu'un contrat n'a pas été resauvegardé depuis ce correctif, ils restent
+            // synthétisés plus bas et ne passent jamais par cette boucle.
+            previewStageLabel: n.layer === "silver" && n.name.startsWith("01_unpacked_") ? "unpacked"
+              : n.layer === "silver" && n.name.startsWith("02_typed_") ? "typed"
+              : n.layer === "silver" && n.name.startsWith("03_standardized_") ? "standardized"
               : n.layer === "silver" && n.name.startsWith("04_annotated_") ? "annotated"
               : n.layer === "silver" && n.name.startsWith("05_validated_") ? "validated"
               : n.layer === "silver" && n.name.startsWith("05_quarantine_") ? "quarantine"
               : undefined,
-            // The "+" a real 03_standardized_<name>/04_annotated_<name> node shows to author
-            // the next stage off it — mirrors onCreateStandardized (the 02_typed synthetic
-            // node's own "+"), just one level further down the chain each time.
+            // The "+" a real 02_typed_<name>/03_standardized_<name>/04_annotated_<name> node
+            // shows to author the next stage off it, one level further down the chain each
+            // time. onCreateStandardized(id, name) strips the "02_typed_" prefix itself (see
+            // ProjectDetail.jsx) — a no-op for the synthetic bronze fallback below, which still
+            // passes the bronze's own unprefixed id/name.
+            onCreateStandardized: n.layer === "silver" && n.name.startsWith("02_typed_") && onCreateStandardized
+              ? () => onCreateStandardized(n.id, n.name) : undefined,
             onCreateAnnotated: n.layer === "silver" && n.name.startsWith("03_standardized_") && onCreateAnnotated
               ? () => onCreateAnnotated(n.id, n.name) : undefined,
             onCreateValidated: n.layer === "silver" && n.name.startsWith("04_annotated_") && onCreateValidated
@@ -421,9 +431,15 @@ export default function LineageCanvas({
     // either: the "+" popup's own save is what creates silver.01_unpacked_<name>/silver.02_typed_<name>,
     // so that's the only thing this waits on. Purely additive, client-side only — doesn't
     // touch or replace the real bronze->silver edges below.
+    // Réorganisation Erasmus / §0 — a contract resaved since this fix (or backfilled) now has
+    // real silver rows for both stages, already rendered by the generic per-node loop above
+    // (same previewStageLabel/onCreateStandardized treatment as 03_standardized onward) — skip
+    // synthesizing a second, duplicate pair of preview boxes for that bronze.
+    const realSilverNames = new Set(byLayer.silver.map((s) => s.name));
     const structuredBronzeById = {};
     for (const n of byLayer.bronze) {
       if (!n.structured) continue;
+      if (realSilverNames.has(`01_unpacked_${n.name}`) && realSilverNames.has(`02_typed_${n.name}`)) continue;
       structuredBronzeById[n.id] = n;
       const silverUnpackedId = `silver-unpacked-${n.id}`;
       const silverTypedId = `silver-typed-${n.id}`;

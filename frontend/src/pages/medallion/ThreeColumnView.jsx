@@ -16,11 +16,16 @@ export default function ThreeColumnView({
   const origins = nodes.filter((n) => n.node_type === "origin");
 
   // Mirrors LineageCanvas's own synthetic 01_unpacked_<name>/02_typed_<name> preview boxes —
-  // neither stage is ever a real MedallionDataset (see workspace_sync.resolve()), so they're
-  // absent from `nodes` and have to be synthesized here too, or this view silently shows fewer
-  // silver boxes than the canvas does for the exact same project.
+  // a bronze whose contract hasn't been resaved since the Réorganisation Erasmus / §0 fix has
+  // no real MedallionDataset for either stage yet, so they're absent from `nodes` and have to
+  // be synthesized here too, or this view silently shows fewer silver boxes than the canvas
+  // does for the exact same project. A bronze whose contract HAS been resaved (or backfilled)
+  // already has both as real silver nodes, rendered by the generic `nodes.filter` block below
+  // like any other dataset — skipped here to avoid showing the pair twice.
+  const realSilverNames = new Set(nodes.filter((n) => n.layer === "silver").map((n) => n.name));
   const structurationPreviews = nodes
     .filter((n) => n.node_type !== "origin" && n.layer === "bronze" && n.structured)
+    .filter((n) => !(realSilverNames.has(`01_unpacked_${n.name}`) && realSilverNames.has(`02_typed_${n.name}`)))
     .flatMap((n) => [
       { id: `silver-unpacked-${n.id}`, name: `01_unpacked_${n.name}`, stage: "unpacked", bronzeId: n.id },
       { id: `silver-typed-${n.id}`, name: `02_typed_${n.name}`, stage: "typed", bronzeId: n.id },

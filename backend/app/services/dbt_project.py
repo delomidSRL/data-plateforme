@@ -316,9 +316,16 @@ def generate_project_files(
     files.update(rendered_tests.singular_files)
     files.update(structuration_models)
 
-    if silver:
-        files["models/silver/schema.yml"] = yaml.safe_dump(_schema_yml(silver, rendered_tests.schema_by_dataset), sort_keys=False)
-        for ds in silver:
+    # Réorganisation Erasmus / §0 — 01_unpacked_<name>/02_typed_<name> peuvent désormais être de
+    # vraies lignes MedallionDataset silver (update_dataset_structuration les matérialise), mais
+    # leur contenu réel vient toujours de structuration_models ci-dessus (re-rendu frais du
+    # contrat courant) — exclues ici pour que cette boucle générique n'écrase pas ce fichier
+    # avec `ds.sql` (figé au moment du save, jamais mis à jour par un redéploiement seul).
+    shadow_names = payload_structure.structuration_model_names(db, datasets)
+    silver_real = [d for d in silver if d.name not in shadow_names]
+    if silver_real:
+        files["models/silver/schema.yml"] = yaml.safe_dump(_schema_yml(silver_real, rendered_tests.schema_by_dataset), sort_keys=False)
+        for ds in silver_real:
             files[f"models/silver/{ds.dbt_model_name}.sql"] = _model_sql(ds, _resolve_schema(ds))
 
     if gold_dbt:

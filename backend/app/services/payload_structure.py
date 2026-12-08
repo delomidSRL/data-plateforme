@@ -146,6 +146,22 @@ def bulk_structured(db: Session, datasets: list[MedallionDataset]) -> dict[int, 
     return {d.id: d.id in structured_ids for d in datasets}
 
 
+def structuration_model_names(db: Session, datasets: list[MedallionDataset]) -> set[str]:
+    """Réorganisation Erasmus / §0 — `01_unpacked_<name>`/`02_typed_<name>` pour chaque bronze
+    de `datasets` ayant un contrat sauvegardé : seule source de vérité pour reconnaître un
+    dataset silver comme "possédé" par la structuration (son contenu réel vient toujours de
+    render_unpacked_typed_models, jamais de MedallionDataset.sql) plutôt qu'un silver
+    hand-authored — par convention de nom, sans colonne dédiée. Consommé par
+    dbt_project.generate_project_files (exclusion de la boucle générique) et dag_render.
+    render_dag_flows (évite de réinjecter ce qui est maintenant une vraie ligne silver)."""
+    bronze = [d for d in datasets if d.layer == MedallionLayer.bronze]
+    structured = bulk_structured(db, bronze)
+    return {
+        name for d in bronze if structured.get(d.id)
+        for name in (f"01_unpacked_{d.name}", f"02_typed_{d.name}")
+    }
+
+
 def _connect_warehouse(warehouse: DataSource) -> "psycopg.Connection":
     if warehouse.type != DataSourceType.postgresql:
         raise PayloadStructureError("La structuration exige un warehouse PostgreSQL.")

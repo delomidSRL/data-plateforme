@@ -373,6 +373,11 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
     chaque canvas bronze."""
     structured = payload_structure.bulk_structured(db, datasets)
     structured_bronze_ids = {did for did, is_structured in structured.items() if is_structured}
+    # Réorganisation Erasmus / §0 — un bronze dont le contrat a déjà été resauvegardé depuis ce
+    # correctif a de vraies lignes silver 01_unpacked_<name>/02_typed_<name> (voir
+    # update_dataset_structuration) : leur propre canvas silver les sélectionne déjà via
+    # `dbt_models` plus bas — ne pas les réinjecter en double sous le canvas bronze.
+    real_silver_names = {d.name for d in datasets if d.layer == MedallionLayer.silver}
 
     by_id = {d.id: d for d in datasets}
     datasets_by_flow_id: dict[int, list[MedallionDataset]] = {}
@@ -425,7 +430,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
                 canvas_safe_by_id[canvas_id] = canvas_safe
                 canvases_ctx.append({
                     "safe_name": canvas_safe, "bronze_datasets": bronze_ctx, "dbt_models": [], "ml_nodes": [],
-                    "structuration_models": _structuration_model_names(canvas_datasets, structured_bronze_ids),
+                    "structuration_models": _structuration_model_names(canvas_datasets, structured_bronze_ids, real_silver_names),
                 })
             else:
                 dbt_models = sorted({d.dbt_model_name for d in canvas_datasets if d.transform_type == TransformType.dbt and d.dbt_model_name})
@@ -448,7 +453,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
             target = canvases_ctx[0]
             if role == MedallionLayer.bronze:
                 target["bronze_datasets"] += _bronze_ctx(orphans)
-                target["structuration_models"] = sorted(set(target["structuration_models"]) | set(_structuration_model_names(orphans, structured_bronze_ids)))
+                target["structuration_models"] = sorted(set(target["structuration_models"]) | set(_structuration_model_names(orphans, structured_bronze_ids, real_silver_names)))
             else:
                 target["dbt_models"] = sorted(set(target["dbt_models"]) | {d.dbt_model_name for d in orphans if d.transform_type == TransformType.dbt and d.dbt_model_name})
                 target["ml_nodes"] += _ml_ctx([d for d in orphans if d.transform_type == TransformType.python], by_id)
@@ -465,7 +470,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
         elif orphans:
             canvases_ctx.append({
                 "safe_name": f"{_safe_identifier(role.value)}_default", "bronze_datasets": _bronze_ctx(orphans), "dbt_models": [], "ml_nodes": [],
-                "structuration_models": _structuration_model_names(orphans, structured_bronze_ids),
+                "structuration_models": _structuration_model_names(orphans, structured_bronze_ids, real_silver_names),
             })
 
         if not canvases_ctx:
@@ -526,16 +531,25 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
     return rendered
 
 
-def _structuration_model_names(bronze_datasets: list[MedallionDataset], structured_bronze_ids: set[int]) -> list[str]:
+def _structuration_model_names(bronze_datasets: list[MedallionDataset], structured_bronze_ids: set[int], real_silver_names: set[str]) -> list[str]:
     """Réorganisation Erasmus / §0 — les deux modèles dbt physiques qu'un bronze
     payload-structuré génère toujours (`payload_structure.render_unpacked_typed_models`),
-    peu importe qu'un `MedallionDataset` existe en aval pour les `ref()`. Seule fonction qui
-    nomme ces modèles pour le rendu du DAG — `run_scope._add_structuration_stages` les nomme
-    séparément (même convention littérale) pour le statut par nœud, les deux ne pouvant pas
-    diverger puisqu'ils dérivent tous les deux du même `bronze.name`."""
+    pour le canvas **bronze**, tant qu'ils n'ont pas (encore) de vraie ligne silver. Seule
+    fonction qui nomme ces modèles pour le rendu du DAG — `run_scope._add_structuration_stages`
+    les nomme séparément (même convention littérale) pour le statut par nœud, les deux ne
+    pouvant pas diverger puisqu'ils dérivent tous les deux du même `bronze.name`.
+
+    `real_silver_names` (Réorganisation Erasmus, suite) — depuis que `update_dataset_structuration`
+    matérialise 01_unpacked_<name>/02_typed_<name> comme de vraies lignes `MedallionDataset`
+    silver (upsert_dataset_internal), leur propre canvas silver les sélectionne déjà via
+    `dbt_models` (résolution normale par canvas) : les réinjecter ici en plus les construirait
+    deux fois. Un bronze dont les deux noms sont déjà réels est donc exclu ; un contrat pas
+    encore resauvegardé depuis ce correctif (pas de ligne réelle) continue d'être injecté ici
+    comme avant — transition additive, sans redéploiement forcé."""
     return sorted(
         name
         for d in bronze_datasets if d.id in structured_bronze_ids
+        and not ({f"01_unpacked_{d.name}", f"02_typed_{d.name}"} <= real_silver_names)
         for name in (f"01_unpacked_{d.name}", f"02_typed_{d.name}")
     )
 

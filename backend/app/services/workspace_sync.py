@@ -270,11 +270,14 @@ def sync(db: Session, project: MedallionProject) -> SyncResult:
             direct = dataset_by_name.get(model_name)
             if direct is not None:
                 return direct
-            # 01_unpacked_<bronze>/02_typed_<bronze> are never their own MedallionDataset row —
-            # only LineageCanvas's synthetic preview nodes (see its rerouteThroughStage, which
-            # expects exactly this: the real upstream_dataset_ids recording the BRONZE, then
-            # rerouting that edge through whichever stage the target's SQL actually references).
-            # Falling through to `return None` here (as before) silently dropped the dependency
+            # Réorganisation Erasmus / §0 — 01_unpacked_<bronze>/02_typed_<bronze> now get a real
+            # MedallionDataset row at save time (update_dataset_structuration), already caught by
+            # `direct` above via dbt_model_name; this fallback only still fires for a contract
+            # saved before that fix (not yet resaved/backfilled), where they're still only
+            # LineageCanvas's synthetic preview nodes (see its rerouteThroughStage, which expects
+            # exactly this: the real upstream_dataset_ids recording the BRONZE, then rerouting
+            # that edge through whichever stage the target's SQL actually references). Falling
+            # through to `return None` here (as before) would silently drop the dependency
             # instead, leaving a hand-written model referencing a structuration stage with no
             # upstream at all.
             stage_match = _STRUCTURATION_REF_RE.match(model_name)

@@ -76,10 +76,24 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
 14. **File Watcher — relance auto du pipeline + alerte e-mail par projet** (03/12, `356127d`) — une détection réussie déclenche désormais le pipeline du projet (dev uniquement) via `pipeline_trigger.py` (extrait hors route, réutilisable), puis notifie `watch_alert_email` (colonne sur `medallion_projects`) à la fin du run.
 15. **Copie d'un flow médaillon** (03/12, `cbc8dcb`/`5de2c09`) — sélection manuelle multi-nœuds sur le canvas (case à cocher, comme « Lancer la sélection »), fermeture amont uniquement par nœud (`run_scope.selection_closure`) ; copie vers un projet médaillon existant (nouvelle route `POST /{pid}/import-flow`) ou création d'un nouveau projet à partir du sous-ensemble (réutilise `ImportProjectWizard.jsx` via `initialBundle`) ; transfert automatique des données bronze quand le dernier `FileImport` d'origine est `status=imported`/mode `payload`/archivé (`_auto_copy_bronze_file_import`), sinon réimport manuel comme avant.
 16. **Résolution de conflit de nom à la copie de flow** (03/12, `81d479d`) — un 409 de collision (même nom dans le projet cible, ou collision physique d'entrepôt avec un AUTRE projet) porte désormais `detail.conflicts` structuré ; `rename_bundle_dataset` renomme le dataset en conflit dans le bundle en mémoire avant commit (réécriture SQL des `ref()`/`source('bronze', ...)` selon la couche) ; UI partagée `BundleConflictResolver.jsx` sur les deux chemins (copie vers existant / création).
+17. **01_unpacked/02_typed matérialisés comme vrais datasets silver** (08/12) — jusqu'ici purement
+    synthétiques (synthétisés côté client dans `LineageCanvas.jsx`/`ThreeColumnView.jsx`,
+    jamais de ligne `MedallionDataset`), donc invisibles dans Flows (contrairement à
+    05_validated/05_quarantaine, créés via la même chaîne de "+" mais en tant que datasets
+    réels). `update_dataset_structuration` matérialise désormais les deux comme de vraies
+    lignes silver (`medallion_crud.upsert_dataset_internal`, idempotent par nom, rattachées au
+    canvas silver par défaut du projet) à chaque sauvegarde de contrat — détection par
+    convention de nom (`payload_structure.structuration_model_names`), sans nouvelle colonne.
+    `dbt_project.generate_project_files` et `dag_render.render_dag_flows` excluent ces deux
+    lignes de leur traitement générique (leur contenu réel reste toujours celui du contrat,
+    régénéré à chaque build) pour éviter un double rendu/double sélection dbt. Un contrat déjà
+    sauvegardé avant ce correctif n'a ces lignes qu'après une resauvegarde ou un backfill ponctuel
+    (`backend/backfill_structuration_datasets.py`, jetable — pas une migration Alembic, lancé
+    manuellement une fois ; les 16 contrats existants en dev ont été backfillés le 08/12).
 
 ## 4. Décisions techniques observées dans le code
 
-- Bronze = **la même table que l'import, mirrorée à l'import** (pas une vue), instantanée sans attendre Airflow ; 01_unpacked / 02_typed sont matérialisés dans **bronze**, 03→05 dans silver.
+- Bronze = **la même table que l'import, mirrorée à l'import** (pas une vue), instantanée sans attendre Airflow ; 01_unpacked / 02_typed sont matérialisés dans **silver** (jamais bronze — §7 UX), comme de vraies lignes `MedallionDataset` depuis le 08/12 (voir §3.17), 03→05 aussi dans silver.
 - Les versions dbt du control plane sont **épinglées** à celles de l'image Airflow (`Dockerfile.j2`) pour que parse/compile local = ce qui se déploie.
 - `dq_flag_registry` = registre **admin plateforme-wide** (réintégré le 22/09 après un passage par projet).
 - 04_annotated / 05_validated / 05_quarantine sont traités comme des **datasets silver personnalisés** ; le 03_standardized no-code a été supprimé au profit du custom (« + »).

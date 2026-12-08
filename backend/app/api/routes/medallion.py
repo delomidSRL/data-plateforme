@@ -27,6 +27,7 @@ from app.models.medallion import (
     MedallionProject,
     MedallionRun,
     MedallionVersion,
+    Materialization,
     OrchestrationMode,
     ProjectStatus,
     RunState,
@@ -108,7 +109,7 @@ from app.schemas.file_import import ColumnsOut, FileImportOut, ImportFromObjectS
 from app.services import ai_client, airflow_api, airflow_instances, dag_render, dbt_macros, dbt_project, file_import as file_import_service, flow_bootstrap, flow_params, gold_export, gold_profile, impact, indicator_suggest, payload_structure, preview, project_portability, promotion, run_progress, run_scope, schedule, superset_publish, version_diff, version_restore, version_snapshot, workspace, workspace_merge, workspace_sync
 from app.services.ai_config import get_ai_config
 from app.services.superset_instances import get_superset_config
-from app.services.medallion_crud import create_dataset_internal, layer_rank, validate_lineage
+from app.services.medallion_crud import create_dataset_internal, layer_rank, upsert_dataset_internal, validate_lineage
 from app.services.medallion_deploy import build_project
 from app.services.medallion_stats import build_ref_map, list_columns
 from app.services import pipeline_trigger
@@ -1018,7 +1019,13 @@ def update_dataset_structuration(
     that build runs: every save also creates the empty shape of
     silver.01_unpacked_<name>/silver.02_typed_<name> synchronously, right here (see
     materialize_unpacked_typed_sync), so a failure there fails the save too. Rows land later,
-    the normal way — dbt_run_silver building the passthrough models the redeploy just rendered."""
+    the normal way — dbt_run_silver building the passthrough models the redeploy just rendered.
+
+    Réorganisation Erasmus / §0 — chaque save matérialise aussi les deux étapes comme de vraies
+    lignes MedallionDataset/FlowNode (upsert_dataset_internal, idempotent par nom), pour qu'elles
+    apparaissent dans Flows exactement comme n'importe quel autre dataset silver ; le contenu réel
+    des fichiers dbt vient toujours de render_unpacked_typed_models à la génération (voir
+    dbt_project.generate_project_files), jamais de ce `.sql` stocké ici — purement informatif."""
     dataset = _get_dataset(db, project.id, did)
     if payload_structure.resolve_import(db, dataset) is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ce dataset bronze n'est pas adossé à un import en mode payload.")
@@ -1029,7 +1036,7 @@ def update_dataset_structuration(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse introuvable.")
     try:
         payload_structure.validate_column_mapping(column_mapping)
-        payload_structure.render_unpacked_typed_models(column_mapping, dataset.name)
+        rendered = payload_structure.render_unpacked_typed_models(column_mapping, dataset.name)
         # UX ask — don't just prove it renders: create the empty shape of
         # silver.01_unpacked_<name>/silver.02_typed_<name> right now, so the canvas has
         # something real to show immediately. A save only succeeds if this actually works;
@@ -1037,6 +1044,17 @@ def update_dataset_structuration(
         payload_structure.materialize_unpacked_typed_sync(warehouse, column_mapping, dataset.name)
     except payload_structure.PayloadStructureError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    unpacked = upsert_dataset_internal(db, project, DatasetCreate(
+        layer=MedallionLayer.silver, name=f"01_unpacked_{dataset.name}",
+        dbt_model_name=f"01_unpacked_{dataset.name}", materialization=Materialization.table,
+        transform_type=TransformType.dbt, sql=rendered["unpacked_sql"], upstream_dataset_ids=[dataset.id],
+    ))
+    upsert_dataset_internal(db, project, DatasetCreate(
+        layer=MedallionLayer.silver, name=f"02_typed_{dataset.name}",
+        dbt_model_name=f"02_typed_{dataset.name}", materialization=Materialization.table,
+        transform_type=TransformType.dbt, sql=rendered["typed_sql"], upstream_dataset_ids=[unpacked.id],
+    ))
 
     row = db.query(PayloadStructuration).filter(PayloadStructuration.dataset_id == dataset.id).first()
     if row is None:
