@@ -258,7 +258,7 @@ async def promote(db: Session, project: MedallionProject) -> ProjectEnvironmentB
 
     # 1. dbt files — verbatim, except profiles.yml (credentials always re-injected fresh from
     # PROD's own current data_sources, never from the snapshot or dev's secrets, §2).
-    wh_host, wh_port = _resolve_endpoint(prod_warehouse, deploy_target)
+    wh_host, wh_port = _resolve_endpoint(db, prod_warehouse, deploy_target)
     warehouse_dict = {
         "host": wh_host, "port": wh_port, "username": prod_warehouse.username,
         "password": decrypt_secret(prod_warehouse.secret_encrypted), "database_name": prod_warehouse.database_name,
@@ -275,7 +275,7 @@ async def promote(db: Session, project: MedallionProject) -> ProjectEnvironmentB
     connections_created: list[str] = []
 
     async def _upsert(source: DataSource, conn_id: str):
-        await _upsert_connection(base_url, admin_user, admin_password, source, deploy_target, conn_id)
+        await _upsert_connection(db, base_url, admin_user, admin_password, source, deploy_target, conn_id)
         connections_created.append(conn_id)
 
     await _upsert(prod_warehouse, dag_render.conn_id_for_project_role(project.id, "warehouse"))

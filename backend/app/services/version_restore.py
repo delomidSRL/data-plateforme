@@ -284,7 +284,7 @@ async def restore(
     # 1. faithful redeploy — snapshot files verbatim, except profiles.yml, whose
     # credentials are never stored and are re-injected fresh from the project's *current*
     # data_sources (never from the snapshot, never from an old/possibly-rotated secret).
-    wh_host, wh_port = _resolve_endpoint(warehouse, target)
+    wh_host, wh_port = _resolve_endpoint(db, warehouse, target)
     warehouse_dict = {
         "host": wh_host, "port": wh_port, "username": warehouse.username,
         "password": decrypt_secret(warehouse.secret_encrypted), "database_name": warehouse.database_name,
@@ -295,7 +295,7 @@ async def restore(
     await run_in_threadpool(_deploy_files_via_ssh, target, target.dbt_dir, target.plugins_dir, dbt_files)
 
     async def _upsert(source: DataSource, conn_id: str):
-        await _upsert_connection(base_url, admin_user, admin_password, source, target, conn_id)
+        await _upsert_connection(db, base_url, admin_user, admin_password, source, target, conn_id)
 
     # Module 17 — restore redeploys a captured dag_snapshot VERBATIM (never re-rendered), so
     # its embedded warehouse/object-store conn_id could be either scheme depending on when

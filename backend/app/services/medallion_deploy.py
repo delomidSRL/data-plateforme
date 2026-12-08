@@ -25,15 +25,29 @@ _CONN_TYPE_MAP = {
 }
 
 
-def _resolve_endpoint(source: DataSource, target: DeployTarget) -> tuple[str, int]:
+def _resolve_endpoint(db: Session, source: DataSource, target: DeployTarget) -> tuple[str, int]:
     """Sources co-located on the same docker-compose stack as a *platform* Airflow are
-    reached via their internal service name, not the server's external host/port. An
-    external Airflow is never co-located with anything the platform provisioned."""
-    if target.is_platform and source.origin == DataSourceOrigin.platform and source.stack_id == target.stack_id:
-        if source.type == DataSourceType.postgresql:
-            return "postgres-standalone", 5432
-        if source.type == DataSourceType.minio:
-            return "minio", 9000
+    reached via their internal service name, not the server's external host/port — an
+    Airflow container cannot hairpin back out to its own host's external/LAN IP (classic
+    Docker NAT-reflection limitation), confirmed live on erasmus_golden_record_v2 (projet 42,
+    08/12) : a client Postgres physically on the same server/port as the stack's own platform
+    Postgres timed out from every single Airflow container (worker/scheduler/triggerer/
+    apiserver/dag-processor), while staying perfectly reachable from the backend (a different,
+    unrelated Docker network with no hairpin path at all). An external Airflow is never
+    co-located with anything the platform provisioned.
+
+    Matches not just the platform's own auto-provisioned source (`origin=platform`) but any
+    OTHER source declared as an ordinary external connection that happens to share its exact
+    host:port — a second database on that same physical server, exactly like erasmusDB."""
+    if not target.is_platform or source.type not in (DataSourceType.postgresql, DataSourceType.minio):
+        return source.host, source.port
+    platform_source = (
+        db.query(DataSource)
+        .filter(DataSource.stack_id == target.stack_id, DataSource.origin == DataSourceOrigin.platform, DataSource.type == source.type)
+        .first()
+    )
+    if platform_source is not None and source.host == platform_source.host and source.port == platform_source.port:
+        return ("postgres-standalone", 5432) if source.type == DataSourceType.postgresql else ("minio", 9000)
     return source.host, source.port
 
 
@@ -97,11 +111,11 @@ def _deploy_dag_via_ssh(target: DeployTarget, dag_path: str, dag_content: str) -
     ssh.write_remote_file(target.ssh_host, target.ssh_port, target.ssh_user, target.ssh_auth_method, target.ssh_secret, dag_path, dag_content)
 
 
-async def _upsert_connection(base_url: str, admin_user: str, admin_password: str, source: DataSource, target: DeployTarget, conn_id: str) -> None:
+async def _upsert_connection(db: Session, base_url: str, admin_user: str, admin_password: str, source: DataSource, target: DeployTarget, conn_id: str) -> None:
     """Create-or-refresh a single Airflow connection for `source`. Reused by both
     build_project() and version_restore.py (Module 8) — a restore must ensure the exact
     same connections a normal build would, not a parallel copy of this logic."""
-    host, port = _resolve_endpoint(source, target)
+    host, port = _resolve_endpoint(db, source, target)
     secret = decrypt_secret(source.secret_encrypted)
     extra = None
     if source.type == DataSourceType.minio:
@@ -163,7 +177,7 @@ async def build_project(
         raise flow_params.FlowParamValidationFailed(param_errors)
 
     # 1. generate dbt project files
-    wh_host, wh_port = _resolve_endpoint(warehouse, target)
+    wh_host, wh_port = _resolve_endpoint(db, warehouse, target)
     warehouse_dict = {
         "host": wh_host,
         "port": wh_port,
@@ -217,7 +231,7 @@ async def build_project(
     connections_created: list[str] = []
 
     async def _upsert(source: DataSource, conn_id: str):
-        await _upsert_connection(base_url, admin_user, admin_password, source, target, conn_id)
+        await _upsert_connection(db, base_url, admin_user, admin_password, source, target, conn_id)
         connections_created.append(conn_id)
 
     await _upsert(warehouse, dag_render.conn_id_for_project_role(project.id, "warehouse"))

@@ -386,6 +386,25 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   warehouse » sur chaque connexion `warehouse` de `ConnectionsLayersTab.jsx`.
   `tests/test_project_warehouse_update.py`. Écart symétrique non corrigé : `object_store_
   source_id` a le même défaut (jamais réécrit après création) — pas demandé, laissé tel quel.
+- Module 21 — **correctif réseau : une source co-localisée mais `origin=external` timeoutait
+  depuis Airflow** (08/12, diagnostiqué en direct par SSH sur `erasmus_golden_record_v2`,
+  projet 42) : `medallion_deploy._resolve_endpoint` ne réécrivait l'hôte en alias Docker interne
+  (`postgres-standalone`/`minio`) que pour la source `origin=platform` de la stack — jamais pour
+  une AUTRE source (ex. « erasmusDB », `origin=external`) qui se trouve pourtant être
+  **physiquement le même serveur/port**. Confirmé par test direct sur les 5 conteneurs de la
+  stack 3 (worker/scheduler/triggerer/apiserver/dag-processor) : aucun n'atteint l'IP LAN brute
+  du serveur (hairpin NAT Docker — un conteneur ne peut pas se reconnecter à l'IP externe de sa
+  propre machine hôte), tous atteignent `postgres-standalone:5432` sans problème ; le backend,
+  lui, est sur un réseau Docker totalement différent et atteint l'IP brute directement (d'où
+  « Tester la connexion » qui réussit alors que la tâche Airflow timeout). `_resolve_endpoint`
+  reconnaît désormais toute source dont le `(host, port)` coïncide avec celui du Postgres/MinIO
+  platform de la stack cible, pas seulement la source platform elle-même — nécessite `db` en
+  paramètre (répercuté sur les 4 appelants : `_upsert_connection`/`build_project`
+  (`medallion_deploy.py`), `promotion.promote`, `version_restore.restore`). Le comportement du
+  backend (toujours l'IP brute pour ses propres tests/introspection) est inchangé.
+  `tests/test_resolve_endpoint_colocated_source.py`. **Un déploiement de ce correctif seul ne
+  suffit pas** : le projet concerné doit être redéployé/rebuild une fois l'image en place pour
+  que la connexion Airflow `dp_project_{id}_warehouse` soit repoussée avec le bon hôte.
 
 ## 5. Écarts / dettes repérées
 
