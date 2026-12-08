@@ -1232,7 +1232,12 @@
         "unreachable": "Injoignable",
         "untested": "Non testée",
         "deleteConfirm": "Supprimer la connexion « {{alias}} » ?",
-        "deleteFailed": "Impossible de supprimer cette connexion."
+        "deleteFailed": "Impossible de supprimer cette connexion.",
+        "warehouseActive": "Warehouse actif",
+        "setAsWarehouse": "Définir comme warehouse",
+        "setWarehouseConfirm": "Définir « {{alias}} » comme warehouse actif du projet ? Les prochains déploiements utiliseront cette connexion comme cible physique pour toutes les couches bronze/silver/gold.",
+        "setWarehouseDone": "« {{alias}} » est maintenant le warehouse actif du projet.",
+        "setWarehouseFailed": "Impossible de définir cette connexion comme warehouse du projet."
       },
       "layers": {
         "title": "Couches du projet",

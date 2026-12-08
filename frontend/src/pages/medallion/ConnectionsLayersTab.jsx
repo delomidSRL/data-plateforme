@@ -30,7 +30,7 @@ function sourceSummary(source) {
   return `${source.host}:${source.port}${source.database_name ? `/${source.database_name}` : ""}`;
 }
 
-export default function ConnectionsLayersTab({ project, readOnly }) {
+export default function ConnectionsLayersTab({ project, readOnly, onProjectUpdated }) {
   const { t } = useTranslation();
   const showToast = useToast();
 
@@ -121,6 +121,17 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
       setTestResults((prev) => ({ ...prev, [conn.id]: { ok: false, message: err.message } }));
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleSetWarehouse = async (conn) => {
+    if (!window.confirm(t("medallion.connectionsLayers.connections.setWarehouseConfirm", { alias: conn.alias }))) return;
+    try {
+      const updated = await medallionApi.updateProject(project.id, { warehouse_source_id: conn.data_source_id });
+      onProjectUpdated?.(updated);
+      showToast(t("medallion.connectionsLayers.connections.setWarehouseDone", { alias: conn.alias }));
+    } catch (err) {
+      showToast(err.message || t("medallion.connectionsLayers.connections.setWarehouseFailed"));
     }
   };
 
@@ -231,7 +242,21 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
                   <tr key={c.id}>
                     <td style={{ fontFamily: "var(--font-m)" }}>{c.alias}</td>
                     <td>{source ? SOURCE_TYPE_LABEL[source.type] : "—"}</td>
-                    <td style={{ fontFamily: "var(--font-m)", fontSize: 12 }}>{sourceSummary(source)}</td>
+                    <td style={{ fontFamily: "var(--font-m)", fontSize: 12 }}>
+                      {sourceSummary(source)}
+                      {c.kind === "warehouse" && (
+                        c.data_source_id === project.warehouse_source_id ? (
+                          <span style={{ marginLeft: 6 }}><Badge tone="accent">{t("medallion.connectionsLayers.connections.warehouseActive")}</Badge></span>
+                        ) : !readOnly && (
+                          <button
+                            className="btn-ghost" style={{ marginLeft: 6, padding: "2px 7px", fontSize: 11 }}
+                            onClick={() => handleSetWarehouse(c)}
+                          >
+                            {t("medallion.connectionsLayers.connections.setAsWarehouse")}
+                          </button>
+                        )
+                      )}
+                    </td>
                     <td style={{ fontFamily: "var(--font-m)", fontSize: 12 }}>
                       {!mapping || !mapping.has_prod_binding
                         ? <span style={{ color: "var(--text-muted)" }}>{t("medallion.connectionsLayers.connections.noProdEnv")}</span>

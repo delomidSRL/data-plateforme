@@ -989,7 +989,7 @@ export default function ProjectDetail({ readOnly = false }) {
         <VersionsTab project={project} readOnly={readOnly} binding={activeBinding} onRestored={(v) => { setRestoredBanner(v.is_restore_of_version_number); load(); }} />
       )}
       {tab === "agent" && <AgentTab project={project} readOnly={readOnly} onExecutionUpdate={handleExecutionUpdate} />}
-      {tab === "connectionsLayers" && <ConnectionsLayersTab project={project} readOnly={readOnly} />}
+      {tab === "connectionsLayers" && <ConnectionsLayersTab project={project} readOnly={readOnly} onProjectUpdated={setProject} />}
       {tab === "code" && (
         <Suspense fallback={<div className="card" style={{ padding: 16, color: "var(--text-muted)", fontSize: 12.5 }}>{t("medallion.code.loading")}</div>}>
           <CodeTab

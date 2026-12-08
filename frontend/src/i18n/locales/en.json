@@ -1232,7 +1232,12 @@
         "unreachable": "Unreachable",
         "untested": "Not tested",
         "deleteConfirm": "Delete connection \"{{alias}}\"?",
-        "deleteFailed": "Could not delete this connection."
+        "deleteFailed": "Could not delete this connection.",
+        "warehouseActive": "Active warehouse",
+        "setAsWarehouse": "Set as warehouse",
+        "setWarehouseConfirm": "Set \"{{alias}}\" as the project's active warehouse? Future deployments will use this connection as the physical target for all bronze/silver/gold layers.",
+        "setWarehouseDone": "\"{{alias}}\" is now the project's active warehouse.",
+        "setWarehouseFailed": "Could not set this connection as the project's warehouse."
       },
       "layers": {
         "title": "Project layers",

@@ -1232,7 +1232,12 @@
         "unreachable": "Onbereikbaar",
         "untested": "Niet getest",
         "deleteConfirm": "Connectie '{{alias}}' verwijderen?",
-        "deleteFailed": "Kan deze connectie niet verwijderen."
+        "deleteFailed": "Kan deze connectie niet verwijderen.",
+        "warehouseActive": "Actieve warehouse",
+        "setAsWarehouse": "Instellen als warehouse",
+        "setWarehouseConfirm": "'{{alias}}' instellen als actieve warehouse van het project? Toekomstige deployments gebruiken deze connectie als fysieke bestemming voor alle bronze/silver/gold-lagen.",
+        "setWarehouseDone": "'{{alias}}' is nu de actieve warehouse van het project.",
+        "setWarehouseFailed": "Kan deze connectie niet instellen als warehouse van het project."
       },
       "layers": {
         "title": "Lagen van dit project",

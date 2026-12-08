@@ -70,6 +70,11 @@ class ProjectUpdate(BaseModel):
     schedule: str | None = None
     target: ProjectTarget | None = None
     superset_instance_id: int | None = None
+    # Connexions & Couches — "Définir comme warehouse du projet" : seul writer du binding
+    # home/dev après la création du projet (jusqu'ici fixé une fois pour toutes par
+    # create_project, jamais répointé ensuite, contrairement à son équivalent prod via
+    # promotion.upsert_prod_binding).
+    warehouse_source_id: int | None = None
     # File Watcher §7 — recipient for watch detection/auto-relaunch alerts. "" clears it
     # (same convention as the other optional strings here); None (unset) leaves it untouched.
     watch_alert_email: str | None = Field(default=None, max_length=255)

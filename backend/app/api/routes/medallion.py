@@ -368,6 +368,8 @@ def update_project(payload: ProjectUpdate, db: Session = Depends(get_db), projec
     fields = payload.model_dump(exclude_unset=True)
     if fields.get("superset_instance_id") is not None and db.get(SupersetInstance, fields["superset_instance_id"]) is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Instance Superset introuvable.")
+    if fields.get("warehouse_source_id") is not None and db.get(DataSource, fields["warehouse_source_id"]) is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Source introuvable.")
     if fields.get("schedule"):
         try:
             schedule.validate_schedule(fields["schedule"])

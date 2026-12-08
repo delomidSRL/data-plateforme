@@ -371,6 +371,21 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   "+ Nouveau groupe") et nœud `"layerGroup"` dans l'arbre de l'explorateur Flows
   (`Explorer.jsx`/`ExplorerTreeNode.jsx`), glisser-déposer d'une couche sur un groupe inclus.
   `tests/test_layer_groups.py`.
+- Module 21 — **correctif : rattacher un nouveau warehouse ne changeait rien côté Airflow/dbt**
+  (08/12) : « Connexions & Couches » permet de déclarer une nouvelle connexion `kind=warehouse`
+  et d'y rattacher une couche (`ProjectLayer.target_connection_id`), mais ce champ ne pilote que
+  le schéma cible dans la base déjà active — `dag_render`/`dbt_project`/`medallion_deploy.
+  build_project` résolvent tous le warehouse **physique** via `project.warehouse_source_id`
+  (délégué à `ProjectEnvironmentBinding.home_binding`), un champ fixé une seule fois à la
+  création du projet et jusqu'ici sans aucun writer après coup côté dev (seul son équivalent
+  PROD, `promotion.upsert_prod_binding`, en avait un). `ProjectUpdate` (schémas Médaillon) gagne
+  `warehouse_source_id: int | None`, validé et appliqué par la route générique `PUT
+  /{pid}` déjà existante (`medallion.py::update_project`), qui bascule déjà `has_pending_changes`
+  pour un projet déployé/en pause — un changement de warehouse redéploie donc normalement comme
+  n'importe quelle autre édition. UI : badge « Warehouse actif » / bouton « Définir comme
+  warehouse » sur chaque connexion `warehouse` de `ConnectionsLayersTab.jsx`.
+  `tests/test_project_warehouse_update.py`. Écart symétrique non corrigé : `object_store_
+  source_id` a le même défaut (jamais réécrit après création) — pas demandé, laissé tel quel.
 
 ## 5. Écarts / dettes repérées
 
