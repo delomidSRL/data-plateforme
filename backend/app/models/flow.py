@@ -9,7 +9,7 @@ projets en `orchestration_mode='legacy'` (voir medallion.py).
 import enum
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -141,6 +141,30 @@ class ProjectLayer(Base):
     target_prefix: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+class FlowFolder(Base):
+    """Extension M21 — dossier purement visuel (même principe que MedallionFolder, M15) dans
+    l'explorateur de flux, imbricable, toujours rattaché à UNE couche (un dossier et son
+    contenu restent dans la même couche). `parent_id` n'a pas de ondelete=CASCADE : supprimer un
+    dossier remonte explicitement son contenu au parent (services/flow_folders.py) — un cascade
+    silencieux supprimerait tout le sous-arbre, contraire à cette règle."""
+    __tablename__ = "flow_folders"
+    __table_args__ = (
+        UniqueConstraint("layer_id", "parent_id", "name", name="uq_flow_folders_layer_parent_name"),
+        # Index partiel : Postgres ne traite jamais deux NULL comme égaux dans une UNIQUE
+        # constraint classique, donc la ligne ci-dessus seule ne bloque pas deux dossiers
+        # racine homonymes (parent_id IS NULL) dans la même couche — c'est le rôle de cet index.
+        Index("uq_flow_folders_layer_name_root", "layer_id", "name", unique=True, postgresql_where=text("parent_id IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("medallion_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    layer_id: Mapped[int] = mapped_column(ForeignKey("project_layers.id", ondelete="CASCADE"), nullable=False, index=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("flow_folders.id"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class Flow(Base):
     """project_id est null uniquement pour scope=domain ; domain_id est null pour toute autre
     portée ; layer_id n'est renseigné que pour scope ∈ {layer_master, child}. Un seul
@@ -152,6 +176,11 @@ class Flow(Base):
     project_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_projects.id", ondelete="CASCADE"), nullable=True, index=True)
     domain_id: Mapped[int | None] = mapped_column(ForeignKey("medallion_domains.id", ondelete="CASCADE"), nullable=True, index=True)
     layer_id: Mapped[int | None] = mapped_column(ForeignKey("project_layers.id", ondelete="CASCADE"), nullable=True, index=True)
+    # Extension M21 — dossier d'explorateur (purement visuel). Non nul seulement pour
+    # scope=child (un Master Flow reste toujours à la racine) — imposé en validation de route,
+    # pas ici. ondelete=SET NULL : filet de sécurité seulement, le service re-attache toujours
+    # explicitement avant de supprimer un dossier (voir FlowFolder ci-dessus).
+    folder_id: Mapped[int | None] = mapped_column(ForeignKey("flow_folders.id", ondelete="SET NULL"), nullable=True, index=True)
     scope: Mapped[FlowScope] = mapped_column(Enum(FlowScope, name="flow_scope"), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)

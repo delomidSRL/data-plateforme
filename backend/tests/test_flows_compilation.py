@@ -19,7 +19,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app.db.session import SessionLocal  # noqa: E402
 from app.models.data_source import DataSource  # noqa: E402
-from app.models.flow import Flow, FlowScope, ProjectLayer  # noqa: E402
+from app.models.flow import Flow, FlowEdge, FlowEdgeCondition, FlowNode, FlowNodeKind, FlowScope, ProjectLayer  # noqa: E402
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, OrchestrationMode  # noqa: E402
 from app.models.payload_structuration import PayloadStructuration  # noqa: E402
 from app.models.project_environment_binding import ProjectEnvironmentBinding  # noqa: E402
@@ -149,6 +149,95 @@ def main() -> int:
                 full_scope_s0["nodes"].get(f"silver-typed-{structured_bronze.id}"),
             )
             check("§0 : ce task_id préfixé est bien celui du canvas bronze dans le DAG rendu", expected_task_id.endswith(".run_dbt") and bronze_safe_s0 in expected_task_id)
+
+        # --- Réorganisation Erasmus (déc. 2026) : deux couches du même rôle (ex. "BM Raw" +
+        # "PMM Raw", toutes deux bronze) ne doivent jamais se voler leurs datasets via le
+        # mécanisme des "orphelins" de render_dag_flows / _resolve_canvas_groups. Avant
+        # correctif, les deux copiaient `d.layer == role` sans tenir compte de `d.layer_id` :
+        # un dataset affecté à la couche sœur (même rôle, autre ProjectLayer) était vu comme
+        # orphelin ICI AUSSI et dupliqué dans le premier canvas de CETTE couche. Flush
+        # seulement (jamais commit).
+        if bronze_canvas is not None:
+            sibling_layer = ProjectLayer(
+                project_id=project.id, name=f"Sibling Bronze {suffix_s0}", role=MedallionLayer.bronze,
+                position=max((l.position for l in layers), default=0) + 10,
+                target_connection_id=bronze_layer.target_connection_id, target_schema=bronze_layer.target_schema, target_prefix=bronze_layer.target_prefix,
+            )
+            db.add(sibling_layer)
+            db.flush()
+            sibling_master = flow_crud.create_flow(db, project_id=project.id, domain_id=None, layer_id=sibling_layer.id, scope=FlowScope.layer_master, name=f"Master Flow sibling {suffix_s0}")
+            sibling_canvas = flow_crud.create_flow(db, project_id=project.id, domain_id=None, layer_id=sibling_layer.id, scope=FlowScope.child, name=f"sibling_canvas_{suffix_s0}")
+            db.flush()
+            db.add(FlowNode(flow_id=sibling_master.id, kind=FlowNodeKind.FLOW, ref_flow_id=sibling_canvas.id, is_ghost=False))
+            db.flush()
+
+            sibling_dataset = medallion_crud.create_dataset_internal(db, project, DatasetCreate(
+                layer=MedallionLayer.bronze, name=f"sibling_{suffix_s0}", source_id=project.warehouse_source_id,
+                source_object="imports.sibling", load_mode="full", flow_id=bronze_canvas.id,
+            ))
+            flow_crud.move_dataset_to_canvas(db, sibling_dataset, sibling_canvas)
+            db.flush()
+
+            datasets_sibling = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
+            rendered_sibling = dag_render.render_dag_flows(db, project, datasets_sibling, object_store)
+            occurrences = rendered_sibling.count(f'task_id="ingest_bronze_{sibling_dataset.name}"')
+            check(
+                "deux couches bronze : un dataset de la couche sœur n'apparaît qu'une fois dans le DAG rendu",
+                occurrences == 1, f"{occurrences} occurrence(s)",
+            )
+            sibling_safe = f"{dag_render._safe_identifier('bronze')}_{dag_render._safe_identifier(sibling_canvas.name)}_{sibling_canvas.id}"
+            bronze_safe = f"{dag_render._safe_identifier('bronze')}_{dag_render._safe_identifier(bronze_canvas.name)}_{bronze_canvas.id}"
+            sibling_group_pos = rendered_sibling.find(f'group_id="{sibling_safe}"')
+            bronze_group_pos2 = rendered_sibling.find(f'group_id="{bronze_safe}"')
+            task_pos = rendered_sibling.find(f'task_id="ingest_bronze_{sibling_dataset.name}"')
+            check(
+                "deux couches bronze : cette occurrence est dans le canvas de la couche sœur, pas celui d'origine",
+                sibling_group_pos != -1 and task_pos > sibling_group_pos and (bronze_group_pos2 == -1 or not (bronze_group_pos2 < task_pos < bronze_group_pos2 + 1)),
+            )
+
+            groups_sibling = dag_render._resolve_canvas_groups(db, project, datasets_sibling)
+            sibling_group_dataset_ids = [d.id for g in groups_sibling for d in g.datasets if d.id == sibling_dataset.id]
+            check(
+                "_resolve_canvas_groups : le dataset de la couche sœur n'apparaît que dans UN groupe",
+                len(sibling_group_dataset_ids) == 1, str(len(sibling_group_dataset_ids)),
+            )
+
+            # --- Chaînage par arêtes réelles (déc. 2026) : une couche sœur isolée (sans arête
+            # Master Flow projet vers/depuis elle) doit rester indépendante du reste du projet
+            # — seulement dbt_seed -> elle -> dbt_test — au lieu de l'ancienne hypothèse d'une
+            # chaîne séquentielle unique qui l'aurait forcée après/avant une couche sans rapport.
+            # Et une arête intra-couche réelle entre deux canvas de CETTE couche doit se
+            # traduire en dépendance TaskGroup -> TaskGroup dans le DAG rendu (ex. les 12 arêtes
+            # du Golden Record erasmus).
+            sibling_canvas2 = flow_crud.create_flow(db, project_id=project.id, domain_id=None, layer_id=sibling_layer.id, scope=FlowScope.child, name=f"sibling_canvas2_{suffix_s0}")
+            db.flush()
+            sibling_node1 = db.query(FlowNode).filter(FlowNode.flow_id == sibling_master.id, FlowNode.ref_flow_id == sibling_canvas.id).first()
+            sibling_node2 = FlowNode(flow_id=sibling_master.id, kind=FlowNodeKind.FLOW, ref_flow_id=sibling_canvas2.id, is_ghost=False)
+            db.add(sibling_node2)
+            db.flush()
+            db.add(FlowEdge(flow_id=sibling_master.id, from_node_id=sibling_node1.id, to_node_id=sibling_node2.id, condition=FlowEdgeCondition.on_success))
+            sibling_dataset2 = medallion_crud.create_dataset_internal(db, project, DatasetCreate(
+                layer=MedallionLayer.bronze, name=f"sibling2_{suffix_s0}", source_id=project.warehouse_source_id,
+                source_object="imports.sibling2", load_mode="full", flow_id=bronze_canvas.id,
+            ))
+            flow_crud.move_dataset_to_canvas(db, sibling_dataset2, sibling_canvas2)
+            db.flush()
+
+            datasets_sibling2 = db.query(MedallionDataset).filter(MedallionDataset.project_id == project.id).all()
+            rendered_sibling2 = dag_render.render_dag_flows(db, project, datasets_sibling2, object_store)
+
+            sibling_layer_safe = f"layer_{dag_render._safe_identifier('bronze')}_{sibling_layer.id}"
+            sibling2_safe = f"{dag_render._safe_identifier('bronze')}_{dag_render._safe_identifier(sibling_canvas2.name)}_{sibling_canvas2.id}"
+            lines_with_sibling_layer = {l.strip() for l in rendered_sibling2.splitlines() if sibling_layer_safe in l and ">>" in l and "with TaskGroup" not in l}
+            check(
+                "couche sœur isolée : seulement dbt_seed-> et ->dbt_test, reliée à AUCUNE autre couche du projet",
+                lines_with_sibling_layer == {f"dbt_seed >> {sibling_layer_safe}", f"{sibling_layer_safe} >> dbt_test"},
+                str(lines_with_sibling_layer),
+            )
+            check(
+                "arête intra-couche : le second canvas sœur dépend bien du premier dans le DAG rendu",
+                f"{sibling_safe} >> {sibling2_safe}" in rendered_sibling2,
+            )
 
         # Un projet laissé en legacy doit continuer à passer par render_dag_for_project ->
         # render_dag() (jamais render_dag_flows) — vérifié indirectement par

@@ -211,6 +211,27 @@ def _ordered_ref_flow_ids(db: Session, master_flow_id: int) -> list[int]:
     return [by_id[nid].ref_flow_id for nid in order if by_id[nid].ref_flow_id is not None]
 
 
+def _resolve_ref_edges(db: Session, parent_flow_id: int, safe_name_by_ref_id: dict[int, str]) -> list[tuple[str, str]]:
+    """Réorg Erasmus déc. 2026 — arêtes réelles entre nœuds FLOW d'un Master Flow (couche ou
+    projet), traduites en paires de noms-sûrs de TaskGroup pour `dag_flows.py.j2`. Remplace
+    l'ancien chaînage séquentiel implicite (toutes les couches, puis tous les canvas d'une
+    couche, dans UN seul ordre total) par le vrai graphe — nécessaire dès qu'un projet a deux
+    couches de même rôle (branches parallèles, ex. BM Raw/PMM Raw) ou de vraies dépendances
+    entre canvas d'une même couche (ex. les 7 canvas du Golden Record). Une arête dont une
+    extrémité n'a pas de TaskGroup rendu (couche/canvas sans contenu réel, filtré plus haut)
+    est omise plutôt que de produire un nom non défini côté Jinja."""
+    nodes = db.query(FlowNode).filter(FlowNode.flow_id == parent_flow_id, FlowNode.kind == FlowNodeKind.FLOW).all()
+    ref_by_node_id = {n.id: n.ref_flow_id for n in nodes}
+    edges = db.query(FlowEdge).filter(FlowEdge.flow_id == parent_flow_id).all()
+    pairs: list[tuple[str, str]] = []
+    for e in edges:
+        from_safe = safe_name_by_ref_id.get(ref_by_node_id.get(e.from_node_id))
+        to_safe = safe_name_by_ref_id.get(ref_by_node_id.get(e.to_node_id))
+        if from_safe and to_safe:
+            pairs.append((from_safe, to_safe))
+    return pairs
+
+
 class _ResolvedCanvasGroup:
     """Un groupe couche+canvas résolu — le même regroupement que les deux `TaskGroup` imbriqués
     de `render_dag_flows` pour un dataset de ce groupe. Partagé par `flow_task_group_prefix_map`
@@ -273,8 +294,17 @@ def _resolve_canvas_groups(db: Session, project: MedallionProject, datasets: lis
             canvas = db.get(Flow, canvas_id)
             canvases.append((canvas_id, canvas.name if canvas else f"#{canvas_id}", canvas_datasets))
 
+        # Module 21 — réorg Erasmus (déc. 2026) : un dataset déjà rattaché à UNE AUTRE couche du
+        # même rôle (ex. PMM Silver quand on résout BM Silver) n'est pas un orphelin de celle-ci
+        # — sans ce filtre sur `layer_id`, deux couches de même rôle se volent mutuellement leurs
+        # datasets (chacune les voit comme orphelins via le seul `d.layer == role`), les faisant
+        # apparaître en double dans le DAG rendu. `layer_id is None` reste le cas réel d'orphelin
+        # (dataset jamais affecté à un canvas) et continue de retomber sur canvases[0].
         all_canvas_dataset_ids = {d.id for _, _, ds in canvases for d in ds}
-        orphans = [d for d in datasets if d.layer == role and d.id not in all_canvas_dataset_ids]
+        orphans = [
+            d for d in datasets
+            if d.layer == role and d.id not in all_canvas_dataset_ids and (d.layer_id is None or d.layer_id == layer.id)
+        ]
         if orphans and canvases:
             canvases[0][2].extend(orphans)
         elif orphans:
@@ -377,6 +407,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
 
         ordered_canvas_ids = _ordered_ref_flow_ids(db, layer_master.id)
         canvases_ctx = []
+        canvas_safe_by_id: dict[int, str] = {}
         for canvas_id in ordered_canvas_ids:
             canvas_datasets = [d for d in datasets_by_flow_id.get(canvas_id, []) if d.layer == role]
             canvas = db.get(Flow, canvas_id)
@@ -391,6 +422,7 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
                     # perdre (voir le fallback des datasets orphelins plus bas, qui garantit que
                     # cette liste n'est vide QUE si ce canvas n'a vraiment aucun dataset bronze).
                     continue
+                canvas_safe_by_id[canvas_id] = canvas_safe
                 canvases_ctx.append({
                     "safe_name": canvas_safe, "bronze_datasets": bronze_ctx, "dbt_models": [], "ml_nodes": [],
                     "structuration_models": _structuration_model_names(canvas_datasets, structured_bronze_ids),
@@ -398,14 +430,20 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
             else:
                 dbt_models = sorted({d.dbt_model_name for d in canvas_datasets if d.transform_type == TransformType.dbt and d.dbt_model_name})
                 ml_ctx = _ml_ctx([d for d in canvas_datasets if d.transform_type == TransformType.python], by_id)
+                canvas_safe_by_id[canvas_id] = canvas_safe
                 canvases_ctx.append({"safe_name": canvas_safe, "bronze_datasets": [], "dbt_models": dbt_models, "ml_nodes": ml_ctx, "structuration_models": []})
 
         # Datasets orphelins (flow_id absent/invalide — tout dataset créé hors du flux
         # flow_crud.* depuis l'Étape 1, cf. dbt_project.py::_resolve_schema même logique) :
         # rattachés au premier canvas déjà résolu de cette couche plutôt que silencieusement
         # absents du DAG compilé.
+        # Même correctif que _resolve_canvas_groups ci-dessus (réorg Erasmus déc. 2026) : un
+        # dataset déjà affecté à UNE AUTRE couche du même rôle n'est pas orphelin de celle-ci.
         all_canvas_dataset_ids = {d.id for cid in ordered_canvas_ids for d in datasets_by_flow_id.get(cid, []) if d.layer == role}
-        orphans = [d for d in datasets if d.layer == role and d.id not in all_canvas_dataset_ids]
+        orphans = [
+            d for d in datasets
+            if d.layer == role and d.id not in all_canvas_dataset_ids and (d.layer_id is None or d.layer_id == layer.id)
+        ]
         if orphans and canvases_ctx:
             target = canvases_ctx[0]
             if role == MedallionLayer.bronze:
@@ -432,10 +470,32 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
 
         if not canvases_ctx:
             continue
-        layers_ctx.append({"role": role.value, "safe_name": f"layer_{_safe_identifier(role.value)}_{layer.id}", "canvases": canvases_ctx})
+        # Réorg Erasmus déc. 2026 — arêtes réelles entre canvas de CETTE couche (ex. les 12
+        # dépendances du Golden Record) ; vide pour toute couche sans arête intra-couche (ex.
+        # BM/PMM Silver, "pas d'arête entre ces canvas" par construction) — alors chaque canvas
+        # reste un TaskGroup indépendant, comme aujourd'hui.
+        canvas_edges = _resolve_ref_edges(db, layer_master.id, canvas_safe_by_id)
+        layers_ctx.append({
+            "role": role.value, "layer_master_id": layer_master_id, "safe_name": f"layer_{_safe_identifier(role.value)}_{layer.id}",
+            "canvases": canvases_ctx, "canvas_edges": canvas_edges,
+        })
 
     bronze_layer = next((l for l in project_layers if l.role == MedallionLayer.bronze), None)
-    first_dbt_layer = next((l for l in layers_ctx if l["role"] != MedallionLayer.bronze.value), None)
+    # Réorg Erasmus déc. 2026 — chaînage couche-à-couche par les VRAIES arêtes du Master Flow
+    # projet, plutôt que l'ancienne hypothèse d'une unique chaîne séquentielle couvrant toutes
+    # les couches : un projet avec deux couches du même rôle (ex. BM Raw + PMM Raw) a des
+    # branches parallèles qui ne se rejoignent qu'à Golden Record, et les forcer en une seule
+    # chaîne crée une fausse dépendance (l'échec de l'une bloque l'autre, à tort). Une couche
+    # couche racine (y compris bronze : son canvas peut porter un run_dbt de structuration,
+    # §0, qui a besoin des seeds comme tout autre run_dbt) dépend directement de dbt_seed —
+    # pas seulement « la première » d'une chaîne unique qui n'existe plus. Toute couche feuille
+    # (aucune arête sortante) alimente dbt_test.
+    layer_master_safe_by_id = {l["layer_master_id"]: l["safe_name"] for l in layers_ctx}
+    layer_edges = _resolve_ref_edges(db, project_master.id, layer_master_safe_by_id) if project_master else []
+    incoming_targets = {b for _, b in layer_edges}
+    outgoing_sources = {a for a, _ in layer_edges}
+    layer_roots = [l["safe_name"] for l in layers_ctx if l["safe_name"] not in incoming_targets]
+    layer_leaves = [l["safe_name"] for l in layers_ctx if l["safe_name"] not in outgoing_sources]
     has_ml_nodes = any(c["ml_nodes"] for l in layers_ctx for c in l["canvases"])
 
     ctx = {
@@ -450,7 +510,9 @@ def render_dag_flows(db: Session, project: MedallionProject, datasets: list[Meda
         # `None` par défaut → ingest_bronze.py.j2 retombe sur le littéral "bronze" d'aujourd'hui).
         "bronze_prefix": bronze_layer.target_prefix if bronze_layer else None,
         "layers": layers_ctx,
-        "first_dbt_layer_safe_name": first_dbt_layer["safe_name"] if first_dbt_layer else None,
+        "layer_edges": layer_edges,
+        "layer_roots": layer_roots,
+        "layer_leaves": layer_leaves,
         "has_ml_nodes": has_ml_nodes,
         "created_year": project.created_at.year,
         "created_month": project.created_at.month,

@@ -48,7 +48,9 @@ function DatasetNode({ data, selected }) {
       style={{
         padding: "10px 14px", minWidth: 190, borderLeft: `3px solid ${data.layerColor || "var(--border)"}`,
         boxShadow: selected ? "0 0 0 2px var(--ember)" : "0 1px 3px rgba(0,0,0,.08)",
+        cursor: data.onClick ? "pointer" : "default",
       }}
+      onClick={data.onClick}
     >
       <Handle type="target" position={Position.Left} style={handleStyle} />
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -211,7 +213,7 @@ export default function FlowCanvas({
   flow, nodes: rawNodes = [], edges: rawEdges = [], datasets = [], flows = [], layers = [],
   domainProjects = {}, nodeRunStates = {}, datasetRunStatus = {},
   graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode, onRunFlow, onOpenParams, onEditNodeBindings,
-  onCreateEdge, onDeleteEdge, onNodeContextMenu, onValidateFlow,
+  onCreateEdge, onDeleteEdge, onNodeContextMenu, onValidateFlow, onOpenDataset,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
 }) {
   const { t } = useTranslation();
@@ -241,6 +243,7 @@ export default function FlowCanvas({
         data: {
           layer: dataset?.layer, name: dataset?.name || `#${n.dataset_id}`, layerColor: LAYER_COLOR[dataset?.layer],
           ghost: n.is_ghost, ghostLabel, connectable: !readOnly, runStatus: datasetRunStatus[String(n.dataset_id)],
+          onClick: dataset ? () => onOpenDataset?.(dataset.id) : undefined,
         },
       };
     }
@@ -283,7 +286,7 @@ export default function FlowCanvas({
         connectable: !readOnly,
       },
     };
-  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, datasetRunStatus, t]);
+  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, datasetRunStatus, onOpenDataset, t]);
 
   const positionedNodes = useMemo(() => xyNodes.map((n) => ({
     ...n,

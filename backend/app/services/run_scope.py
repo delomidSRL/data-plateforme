@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
-from app.models.flow import Flow, FlowNode, FlowNodeKind
+from app.models.flow import Flow, FlowFolder, FlowNode, FlowNodeKind, FlowScope
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, TransformType
 from app.services import payload_structure
 from app.services.dag_render import _dataset_table_name, _safe_identifier, flow_task_group_prefix_map
@@ -284,4 +284,38 @@ def compute_flow_scope(db: Session, flow_id: int) -> RunScope:
         return empty
     merged = merge_scopes(scopes)
     merged.target_key = f"flow:{flow_id}"
+    return merged
+
+
+def _descendant_folder_ids(db: Session, folder_id: int) -> set[int]:
+    """Extension M21 (sous-dossiers) — ferme récursivement un dossier sur lui-même et tous ses
+    sous-dossiers, pour « Exécuter les canvas du dossier » (bonus)."""
+    ids = {folder_id}
+    children = db.query(FlowFolder.id).filter(FlowFolder.parent_id == folder_id).all()
+    for (child_id,) in children:
+        ids |= _descendant_folder_ids(db, child_id)
+    return ids
+
+
+def compute_folder_scope(db: Session, folder_id: int) -> RunScope:
+    """« Exécuter les canvas du dossier » (bonus, sous-dossiers de l'explorateur) : ferme le
+    dossier sur ses sous-dossiers, ne retient que les canvas enfants (scope=child — un dossier
+    ne contient jamais de Master Flow) qu'ils contiennent, puis réutilise tel quel
+    compute_flow_scope + merge_scopes par canvas — même pipeline que compute_flow_scope
+    lui-même, zéro nouveau code de déclenchement Airflow."""
+    folder_ids = _descendant_folder_ids(db, folder_id)
+    flow_ids = [
+        fid for (fid,) in db.query(Flow.id).filter(Flow.folder_id.in_(folder_ids), Flow.scope == FlowScope.child).all()
+    ]
+
+    empty = RunScope(target_key=f"folder:{folder_id}", target_layer="mixed", target_node_names=[], silver_models=[], gold_models=[], node_task_map={}, node_model_map={})
+    if not flow_ids:
+        return empty
+
+    scopes = [compute_flow_scope(db, fid) for fid in flow_ids]
+    scopes = [s for s in scopes if s.target_node_names or s.silver_models or s.gold_models]
+    if not scopes:
+        return empty
+    merged = merge_scopes(scopes)
+    merged.target_key = f"folder:{folder_id}"
     return merged

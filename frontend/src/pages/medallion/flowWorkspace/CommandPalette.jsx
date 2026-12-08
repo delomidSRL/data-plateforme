@@ -9,15 +9,34 @@ import { fuzzyFilter } from "../../../utils/fuzzyMatch.js";
 // projet courant (décision 7 : aucun domaine n'est atteignable aujourd'hui, project.domain_id
 // est toujours null). Entrée = ouvre/active l'onglet dans le canvas courant ; Ctrl/Cmd+Entrée (ou
 // clic sur un résultat avec Ctrl/Cmd enfoncé) l'ouvre dans un nouvel onglet.
-export default function CommandPalette({ open, onClose, flows, datasets, onSelectFlow, onSelectDataset }) {
+export default function CommandPalette({ open, onClose, flows, datasets, folders = [], onSelectFlow, onSelectDataset }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
 
+  // Module 21 extension — sous-dossiers : un canvas rangé dans un dossier affiche son chemin
+  // complet ("Bronze / Imports") en sous-libellé plutôt que son libellé de portée générique,
+  // calculé ici côté client (les dossiers sont déjà chargés par FlowWorkspace, pas d'appel
+  // réseau) — équivalent de flow_folders.folder_path côté backend.
+  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const folderPath = (folderId) => {
+    const parts = [];
+    let current = folderId != null ? folderById.get(folderId) : null;
+    while (current) {
+      parts.unshift(current.name);
+      current = current.parent_id != null ? folderById.get(current.parent_id) : null;
+    }
+    return parts.join(" / ");
+  };
+
   const items = useMemo(() => [
-    ...flows.filter((f) => f.scope !== "domain").map((f) => ({ type: "flow", id: f.id, label: f.name, sublabel: t(`medallion.flowWorkspace.palette.scope.${f.scope}`) })),
+    ...flows.filter((f) => f.scope !== "domain").map((f) => ({
+      type: "flow", id: f.id, label: f.name,
+      sublabel: f.scope === "child" && f.folder_id != null ? folderPath(f.folder_id) : t(`medallion.flowWorkspace.palette.scope.${f.scope}`),
+    })),
     ...datasets.map((d) => ({ type: "dataset", id: d.id, label: d.name, sublabel: d.layer })),
-  ], [flows, datasets, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [flows, datasets, t, folderById]);
 
   const results = useMemo(() => fuzzyFilter(query, items, (item) => item.label).slice(0, 30), [query, items]);
 

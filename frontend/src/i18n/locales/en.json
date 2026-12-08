@@ -1096,6 +1096,12 @@
       "runFlow": {
         "started": "Flow run started."
       },
+      "syncLineage": {
+        "button": "Sync edges",
+        "syncing": "Syncing…",
+        "hint": "Adds missing edges between datasets within a canvas, from the real lineage (same as \"Full Lineage\"). Never removes an existing edge.",
+        "done": "{{count}} edge(s) added from the real lineage."
+      },
       "orchestrationBanner": "Flow-based orchestration active",
       "paramsModal": {
         "toolbarButton": "Parameters",
@@ -1137,6 +1143,7 @@
         "copyTo": "Copy to…",
         "delete": "Delete",
         "newCanvas": "New canvas",
+        "newFolder": "New folder",
         "duplicated": "Flow duplicated.",
         "detachNode": "Remove from flow",
         "moveNode": "Move to another canvas",
@@ -1173,6 +1180,29 @@
         "deleting": "Deleting…",
         "failed": "Could not delete this flow.",
         "deleted": "Flow deleted."
+      },
+      "folderModal": {
+        "newTitle": "New folder — {{layer}}",
+        "renameTitle": "Rename folder",
+        "nameLabel": "Name",
+        "create": "Create",
+        "createFailed": "Could not create this folder.",
+        "created": "Folder created.",
+        "renameFailed": "Could not rename this folder.",
+        "renamed": "Folder renamed.",
+        "moveTo": "Move to…",
+        "moveTitle": "Move \"{{name}}\" to…",
+        "moveToRoot": "Layer root",
+        "move": "Move",
+        "moveFailed": "Could not move this folder.",
+        "moved": "Folder moved.",
+        "run": "Run the folder's canvases",
+        "deleteTitle": "Delete \"{{name}}\"",
+        "deleteWarning": "This folder's content (subfolders and canvases) moves up to the parent folder — no flow is deleted.",
+        "confirmDelete": "Delete",
+        "deleting": "Deleting…",
+        "deleteFailed": "Could not delete this folder.",
+        "deleted": "Folder deleted."
       }
     },
     "connectionsLayers": {

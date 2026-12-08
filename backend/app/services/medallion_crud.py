@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.models.flow import Flow, FlowNode, FlowNodeKind, FlowScope, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject, ProjectStatus, TransformType
 from app.schemas.medallion import DatasetCreate
-from app.services import flow_bootstrap
+from app.services import flow_bootstrap, flow_crud
 
 _LAYER_ORDER = {MedallionLayer.bronze: 0, MedallionLayer.silver: 1, MedallionLayer.gold: 2}
 
@@ -86,6 +86,11 @@ def _attach_dataset_to_canvas(db: Session, project: MedallionProject, dataset: M
     dataset.flow_id = flow.id
     db.add(FlowNode(flow_id=flow.id, kind=FlowNodeKind.DATASET, dataset_id=dataset.id, is_ghost=False))
     db.flush()
+    # Extension M21 — relie ce nouveau nœud à ses amonts/avals réels déjà présents dans ce même
+    # canvas (voir flow_crud.sync_lineage_edges_for_flow) ; limite assumée : si l'amont d'un
+    # dataset DÉJÀ attaché change plus tard sans repasser par cette fonction, l'arête n'apparaît
+    # pas toute seule — couvert par la resynchronisation manuelle (POST .../sync-lineage-edges).
+    flow_crud.sync_lineage_edges_for_flow(db, flow)
 
 
 def upsert_dataset_internal(db: Session, project: MedallionProject, payload: DatasetCreate) -> MedallionDataset:

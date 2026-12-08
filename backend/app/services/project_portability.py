@@ -18,6 +18,7 @@ from app.schemas.project_portability import (
     ExportedDqFlag,
     ExportedFlow,
     ExportedFlowEdge,
+    ExportedFlowFolder,
     ExportedFlowNode,
     ExportedFlowParam,
     ExportedLayer,
@@ -26,7 +27,7 @@ from app.schemas.project_portability import (
     ProjectExportBundle,
     ProjectImportCommit,
 )
-from app.services import file_import as file_import_service, medallion_crud, payload_structure
+from app.services import file_import as file_import_service, flow_folders, medallion_crud, payload_structure
 
 # Platform built-ins (payload_structure.STRUCTURATION_MACROS) — written unconditionally into
 # every project by dbt_project.generate_project_files, so they already exist on any deployment
@@ -112,7 +113,7 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
         for f in db.query(DqFlagRegistryEntry).filter(DqFlagRegistryEntry.flag_name.in_(referenced_flag_names)).all()
     ] if referenced_flag_names else []
 
-    connections, layers, flows, flow_nodes, flow_edges, flow_params = _export_layers_and_flows(
+    connections, layers, flow_folders_out, flows, flow_nodes, flow_edges, flow_params = _export_layers_and_flows(
         db, project, local_id_by_real_id, is_subset=dataset_ids is not None,
     )
 
@@ -121,7 +122,7 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
         target=project.home_binding.target.value if project.home_binding else "dev",
         description=project.description, datasets=exported_datasets, structurations=structurations,
         macros=macros, dq_flags=dq_flags, bronze_hints=bronze_hints,
-        connections=connections, layers=layers, flows=flows,
+        connections=connections, layers=layers, flow_folders=flow_folders_out, flows=flows,
         flow_nodes=flow_nodes, flow_edges=flow_edges, flow_params=flow_params,
     )
 
@@ -165,10 +166,19 @@ def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by
         )
         for l in layers
     ]
+    # Extension M21 (sous-dossiers) — même filtrage que les couches/connexions ci-dessus en
+    # export sous-ensemble (is_subset) : flow_folders.serialize_folders retourne TOUS les
+    # dossiers du projet, filtrés ici aux seules couches déjà incluses.
+    included_layer_names = {l.name for l in layers}
+    exported_folders = [
+        ExportedFlowFolder(**f) for f in flow_folders.serialize_folders(db, project.id, layer_name_by_id)
+        if f["layer_name"] in included_layer_names
+    ]
     exported_flows = [
         ExportedFlow(
             name=f.name, scope=f.scope, description=f.description, position_json=f.position_json,
             layer_name=layer_name_by_id.get(f.layer_id), schedule=f.schedule if f.scope == FlowScope.project_master else None,
+            folder_path=flow_folders.folder_path(db, f.folder_id) or None,
         )
         for f in flows
     ]
@@ -200,7 +210,7 @@ def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by
                 required=p.required, enum_values=p.enum_values, is_secret_ref=p.is_secret_ref,
             ))
 
-    return exported_connections, exported_layers, exported_flows, flow_nodes_out, flow_edges_out, flow_params_out
+    return exported_connections, exported_layers, exported_folders, exported_flows, flow_nodes_out, flow_edges_out, flow_params_out
 
 
 def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, current_user, background_tasks) -> MedallionProject:
@@ -346,13 +356,30 @@ def _materialize_bundle_flows(
         db.flush()
         layer_id_by_name[l.name] = new_layer.id
 
+    # Extension M21 (sous-dossiers) — resolve_or_create_folders (find-or-create) plutôt qu'une
+    # création aveugle : le cas normal (bundle.layers toutes fraîches, garanti par
+    # _check_name_collisions côté copy_flow_into_project) ne trouve jamais rien à réutiliser,
+    # mais le cas target_layer_id (couche cible déjà existante, §5 "copier vers une autre
+    # couche") peut réellement rencontrer un dossier homonyme déjà présent. Si target_layer_id
+    # est forcé, TOUS les dossiers du bundle (quel que soit leur layer_name d'origine) doivent
+    # se résoudre dans CETTE couche — même logique que la résolution de layer_id des flux
+    # juste au-dessus.
+    if target_layer_id is not None:
+        folder_layer_id_by_name = {f.layer_name: target_layer_id for f in bundle.flow_folders}
+    else:
+        folder_layer_id_by_name = layer_id_by_name
+    folder_id_by_path = flow_folders.resolve_or_create_folders(
+        db, project.id, folder_layer_id_by_name, [f.model_dump() for f in bundle.flow_folders],
+    )
+
     flow_id_by_name: dict[str, int] = {}
     for f in bundle.flows:
         is_project_master = f.scope == FlowScope.project_master
         layer_id = target_layer_id if target_layer_id is not None else layer_id_by_name.get(f.layer_name)
+        folder_id = folder_id_by_path.get((f.layer_name, tuple(f.folder_path))) if f.folder_path else None
         new_flow = Flow(
             project_id=project.id, scope=f.scope, name=f.name, description=f.description, position_json=f.position_json,
-            layer_id=layer_id, schedule=f.schedule if is_project_master else None,
+            layer_id=layer_id, folder_id=folder_id, schedule=f.schedule if is_project_master else None,
         )
         db.add(new_flow)
         db.flush()

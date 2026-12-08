@@ -9,15 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.api.deps_medallion import get_owned_project
 from app.db.session import get_db
-from app.models.flow import Flow, FlowEdge, FlowNode, FlowNodeKind, FlowParam, FlowScope, ProjectLayer
+from app.models.flow import Flow, FlowEdge, FlowFolder, FlowNode, FlowNodeKind, FlowParam, FlowScope, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionProject
 from app.schemas.flow import (
     FlowCreate, FlowEdgeCreate, FlowEdgeOut, FlowGraphOut, FlowNodeCreate, FlowNodeOut,
     FlowNodeUpdate, FlowOut, FlowParamCreate, FlowParamOut, FlowParamUpdate, FlowRunRequest, FlowUpdate,
-    FlowValidateOut, ValidationErrorOut,
+    FlowValidateOut, SyncLineageEdgesResult, ValidationErrorOut,
 )
 from app.schemas.medallion import RunOut
-from app.services import flow_crud, flow_graph, run_scope
+from app.services import flow_crud, flow_folders, flow_graph, run_scope
 from app.services import schedule as schedule_service
 from app.api.routes.medallion import _resolve_flow_params_for_trigger, _trigger_scoped_run
 
@@ -50,6 +50,21 @@ def list_flows(pid: int, layer_id: int | None = None, scope: FlowScope | None = 
     if scope is not None:
         query = query.filter(Flow.scope == scope)
     return query.order_by(Flow.id).all()
+
+
+@router.post("/{pid}/sync-lineage-edges", response_model=SyncLineageEdgesResult)
+def sync_lineage_edges(pid: int, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    """Extension M21 — resynchronisation à la demande (bouton "Synchroniser les arêtes depuis la
+    lignée" de FlowWorkspace.jsx) : répare les canvas existants dont les nœuds datasets n'ont
+    jamais été reliés (cas de tout projet migré par a7c4e9b21d35 avant cette extension). Chemin
+    volontairement project-level (pas sous /flows/{flow_id}) pour ne jamais entrer en collision
+    avec cette route dynamique."""
+    canvases = db.query(Flow).filter(Flow.project_id == project.id, Flow.scope == FlowScope.child).all()
+    edges_created = 0
+    for canvas in canvases:
+        edges_created += len(flow_crud.sync_lineage_edges_for_flow(db, canvas))
+    db.commit()
+    return SyncLineageEdgesResult(edges_created=edges_created, canvases_synced=len(canvases))
 
 
 @router.post("/{pid}/flows", response_model=FlowOut, status_code=status.HTTP_201_CREATED)
@@ -103,6 +118,11 @@ def update_flow(pid: int, flow_id: int, payload: FlowUpdate, project: MedallionP
         except schedule_service.ScheduleError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         flow.schedule = payload.schedule
+    if "folder_id" in payload.model_fields_set:
+        folder = db.get(FlowFolder, payload.folder_id) if payload.folder_id is not None else None
+        if payload.folder_id is not None and (folder is None or folder.project_id != pid):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dossier introuvable.")
+        flow_folders.move_flow_to_folder(db, flow, folder)
     db.commit()
     db.refresh(flow)
     return flow

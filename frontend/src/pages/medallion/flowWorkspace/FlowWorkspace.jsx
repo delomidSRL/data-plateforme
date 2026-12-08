@@ -18,6 +18,10 @@ import FlowNodeBindingsModal from "./FlowNodeBindingsModal.jsx";
 import CopyCanvasModal from "./CopyCanvasModal.jsx";
 import MoveNodeToCanvasModal from "./MoveNodeToCanvasModal.jsx";
 import FlowValidateModal from "./FlowValidateModal.jsx";
+import NewFlowFolderModal from "./NewFlowFolderModal.jsx";
+import RenameFlowFolderModal from "./RenameFlowFolderModal.jsx";
+import MoveFlowFolderModal from "./MoveFlowFolderModal.jsx";
+import DeleteFlowFolderModal from "./DeleteFlowFolderModal.jsx";
 
 // Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
 // décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
@@ -25,7 +29,7 @@ import FlowValidateModal from "./FlowValidateModal.jsx";
 // historique de drill-down par onglet en mémoire (décision 14) et persistance localStorage de
 // la LISTE des onglets + l'onglet actif seulement (décision 3 — le viewport, décision 2, et
 // l'historique de drill-down restent en mémoire, perdus au rechargement, ce qui est voulu).
-export default function FlowWorkspace({ project, datasets = [], readOnly = false, initialFlowId, initialNodeId }) {
+export default function FlowWorkspace({ project, datasets = [], readOnly = false, initialFlowId, initialNodeId, onOpenDataset }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const showToast = useToast();
@@ -45,7 +49,29 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
   const [flows, setFlows] = useState([]);
   const [layers, setLayers] = useState([]);
   const [connections, setConnections] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [loadError, setLoadError] = useState(null);
+
+  // Module 21 extension — sous-dossiers : replis de l'explorateur (couches ET dossiers, même
+  // Set) persistés en localStorage, clé dédiée par projet (décision 6 du plan). Déplacé ici
+  // depuis l'état local d'Explorer.jsx pour survivre au rechargement de page.
+  const explorerCollapsedKey = `medallion.flowWorkspace.explorerCollapsed.${project.id}`;
+  const [collapsedGroups, setCollapsedGroups] = useState(() => {
+    try {
+      const raw = localStorage.getItem(explorerCollapsedKey);
+      return raw ? new Set(JSON.parse(raw)) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleExplorerGroup = (key) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      try { localStorage.setItem(explorerCollapsedKey, JSON.stringify([...next])); } catch { /* non bloquant */ }
+      return next;
+    });
+  };
 
   const [tabs, setTabs] = useState([]);
   const [activeTabIndex, setActiveTabIndex] = useState(0);
@@ -63,10 +89,11 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     let cancelled = false;
     (async () => {
       try {
-        const [flowsList, layersList, connectionsList] = await Promise.all([
+        const [flowsList, layersList, connectionsList, foldersList] = await Promise.all([
           medallionApi.listFlows(project.id), medallionApi.listLayers(project.id), medallionApi.listConnections(project.id),
+          medallionApi.listFolders(project.id),
         ]);
-        if (!cancelled) { setFlows(flowsList); setLayers(layersList); setConnections(connectionsList); }
+        if (!cancelled) { setFlows(flowsList); setLayers(layersList); setConnections(connectionsList); setFolders(foldersList); }
       } catch (err) {
         if (!cancelled) setLoadError(err.message);
       }
@@ -430,6 +457,92 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     showToast(t("medallion.flowWorkspace.deleteModal.deleted"));
   };
 
+  // Module 21 extension — sous-dossiers : création/renommage/déplacement/suppression,
+  // callbacks des modales dédiées (même convention que handleFlowCreated/Renamed/Deleted
+  // ci-dessus — mise à jour optimiste de l'état local, pas de re-fetch complet).
+  const handleFolderCreated = (folder) => {
+    setFolders((prev) => [...prev, folder]);
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.folderModal.created"));
+  };
+
+  const handleFolderRenamed = (folder) => {
+    setFolders((prev) => prev.map((f) => (f.id === folder.id ? folder : f)));
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.folderModal.renamed"));
+  };
+
+  const handleFolderMoved = (folder) => {
+    setFolders((prev) => prev.map((f) => (f.id === folder.id ? folder : f)));
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.folderModal.moved"));
+  };
+
+  // Suppression d'un dossier : son contenu (sous-dossiers ET canvas) remonte explicitement au
+  // parent côté backend (flow_folders.delete_folder) — reflété ici sans re-fetch, en réassignant
+  // parent_id/folder_id localement, même esprit que handleFlowDeleted ci-dessus.
+  const handleFolderDeleted = (deletedId) => {
+    const deleted = folderById.get(deletedId);
+    const parentId = deleted?.parent_id ?? null;
+    setFolders((prev) => prev.filter((f) => f.id !== deletedId).map((f) => (f.parent_id === deletedId ? { ...f, parent_id: parentId } : f)));
+    setFlows((prev) => prev.map((f) => (f.folder_id === deletedId ? { ...f, folder_id: parentId } : f)));
+    setActiveModal(null);
+    showToast(t("medallion.flowWorkspace.folderModal.deleted"));
+  };
+
+  // Extension M21 — "Synchroniser les arêtes depuis la lignée" : répare d'un coup tous les
+  // canvas enfants existants (bouton visible même sans sélection), puis vide tout le cache de
+  // graphes puisque plusieurs canvas peuvent avoir changé, pas seulement l'onglet actif.
+  const [syncingLineage, setSyncingLineage] = useState(false);
+  const handleSyncLineageEdges = async () => {
+    setSyncingLineage(true);
+    setActionError(null);
+    try {
+      const result = await medallionApi.syncLineageEdges(project.id);
+      setGraphCache(new Map());
+      showToast(t("medallion.flowWorkspace.syncLineage.done", { count: result.edges_created }));
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setSyncingLineage(false);
+    }
+  };
+
+  const handleRunFolder = async (folderId) => {
+    setContextMenu(null);
+    setActionError(null);
+    try {
+      await medallionApi.runFolder(project.id, folderId);
+      showToast(t("medallion.flowWorkspace.runFlow.started"));
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  // Glisser-déposer de réorganisation (canvas/dossier → dossier ou racine de couche) — garde
+  // côté client la contrainte "jamais de changement de couche" (le backend ne la vérifie même
+  // pas pour folder_id=null puisqu'un flux sans dossier n'a par définition pas de couche à
+  // comparer ; sans ce garde, déposer un canvas sur la racine d'une AUTRE couche le détacherait
+  // silencieusement de son dossier d'origine sans le déplacer visuellement nulle part).
+  const handleMoveExplorerItem = async (item, target) => {
+    setActionError(null);
+    try {
+      if (item.itemType === "flow") {
+        const flow = flowById.get(item.id);
+        if (!flow || flow.layer_id !== target.layerId || flow.folder_id === target.folderId) return;
+        const updated = await medallionApi.updateFlow(project.id, item.id, { folder_id: target.folderId });
+        setFlows((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+      } else if (item.itemType === "folder") {
+        const folder = folderById.get(item.id);
+        if (!folder || folder.layer_id !== target.layerId || folder.id === target.folderId || folder.parent_id === target.folderId) return;
+        const updated = await medallionApi.moveFolder(project.id, item.id, { parent_id: target.folderId, position: 0 });
+        setFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+      }
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
   // Drag-reorder (étape de construction 7) — l'onglet actif suit son contenu, pas sa position.
   const reorderTabs = (fromIndex, toIndex) => {
     setTabs((prev) => {
@@ -461,6 +574,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
 
   const flowById = useMemo(() => new Map(flows.map((f) => [f.id, f])), [flows]);
   const layerById = useMemo(() => new Map(layers.map((l) => [l.id, l])), [layers]);
+  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const projectMasterId = useMemo(() => flows.find((f) => f.scope === "project_master")?.id ?? null, [flows]);
 
   const breadcrumbSegments = useMemo(() => {
@@ -507,7 +621,18 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       {tabs.length > 0 && (
         <CanvasTabBar tabs={tabs} activeIndex={activeTabIndex} flowById={flowById} onActivate={setActiveTabIndex} onClose={closeTab} onReorder={reorderTabs} />
       )}
-      <Breadcrumb segments={breadcrumbSegments} />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <Breadcrumb segments={breadcrumbSegments} />
+        {!readOnly && (
+          <button
+            type="button" className="btn-ghost" style={{ padding: "4px 10px", fontSize: 11.5, flexShrink: 0 }}
+            onClick={handleSyncLineageEdges} disabled={syncingLineage}
+            title={t("medallion.flowWorkspace.syncLineage.hint")}
+          >
+            {Icon.flow()} {syncingLineage ? t("medallion.flowWorkspace.syncLineage.syncing") : t("medallion.flowWorkspace.syncLineage.button")}
+          </button>
+        )}
+      </div>
       {actionError && (
         <div className="error-banner">
           {Icon.warn()}<span>{actionError}</span>
@@ -517,7 +642,8 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       <div style={{ display: "flex", gap: 12 }}>
         {!readOnly && (
           <Explorer
-            layers={layers} flows={flows} connections={connections} activeFlowId={activeFlowId}
+            layers={layers} flows={flows} connections={connections} folders={folders} activeFlowId={activeFlowId}
+            collapsedGroups={collapsedGroups} onToggleGroup={toggleExplorerGroup} onMoveItem={handleMoveExplorerItem}
             onSelectFlow={(flowId, opts) => (opts?.newTab ? openNewTab(flowId) : navigateTo(activeTabIndex, flowId))}
             onContextMenu={(e, target) => setContextMenu({ x: e.clientX, y: e.clientY, target })}
           />
@@ -545,6 +671,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               onDeleteEdge={readOnly ? undefined : handleDeleteEdge}
               onNodeContextMenu={readOnly ? undefined : handleNodeContextMenu}
               onValidateFlow={readOnly ? undefined : handleValidateFlow}
+              onOpenDataset={onOpenDataset}
               defaultViewport={viewportByFlowIdRef.current.get(activeFlowId)}
               onMoveEnd={(viewport) => { viewportByFlowIdRef.current.set(activeFlowId, viewport); }}
               centerNodeId={centeredNodeId} onCenterDone={() => setCenteredNodeId(null)}
@@ -555,7 +682,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       </div>
       {paletteOpen && (
         <CommandPalette
-          open={paletteOpen} onClose={() => setPaletteOpen(false)} flows={flows} datasets={datasets}
+          open={paletteOpen} onClose={() => setPaletteOpen(false)} flows={flows} datasets={datasets} folders={folders}
           onSelectFlow={(flowId, opts) => (opts?.newTab ? openNewTab(flowId) : navigateTo(activeTabIndex, flowId))}
           onSelectDataset={resolveAndOpenDataset}
         />
@@ -609,12 +736,48 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
             </>
           )}
           {contextMenu.target.kind === "layer" && (
-            <button
-              type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
-              onClick={() => { setActiveModal({ type: "newCanvas", layer: layerById.get(contextMenu.target.layerId) }); setContextMenu(null); }}
-            >
-              {Icon.plus()} {t("medallion.flowWorkspace.contextMenu.newCanvas")}
-            </button>
+            <>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "newCanvas", layer: layerById.get(contextMenu.target.layerId) }); setContextMenu(null); }}
+              >
+                {Icon.plus()} {t("medallion.flowWorkspace.contextMenu.newCanvas")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "newFolder", layer: layerById.get(contextMenu.target.layerId) }); setContextMenu(null); }}
+              >
+                {Icon.folder()} {t("medallion.flowWorkspace.contextMenu.newFolder")}
+              </button>
+            </>
+          )}
+          {contextMenu.target.kind === "folder" && (
+            <>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "renameFolder", folder: folderById.get(contextMenu.target.folderId) }); setContextMenu(null); }}
+              >
+                {Icon.edit()} {t("medallion.flowWorkspace.contextMenu.rename")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "moveFolder", folder: folderById.get(contextMenu.target.folderId) }); setContextMenu(null); }}
+              >
+                {Icon.share()} {t("medallion.flowWorkspace.folderModal.moveTo")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => handleRunFolder(contextMenu.target.folderId)}
+              >
+                {Icon.play()} {t("medallion.flowWorkspace.folderModal.run")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", color: "var(--danger)" }}
+                onClick={() => { setActiveModal({ type: "deleteFolder", folder: folderById.get(contextMenu.target.folderId) }); setContextMenu(null); }}
+              >
+                {Icon.trash()} {t("medallion.flowWorkspace.contextMenu.delete")}
+              </button>
+            </>
           )}
           {contextMenu.target.kind === "node" && (
             <>
@@ -697,6 +860,18 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
           result={activeModal.result} onClose={() => setActiveModal(null)}
           onGoToNode={(nodeId) => { setActiveModal(null); setCenteredNodeId(nodeId); }}
         />
+      )}
+      {activeModal?.type === "newFolder" && (
+        <NewFlowFolderModal projectId={project.id} layer={activeModal.layer} onClose={() => setActiveModal(null)} onCreated={handleFolderCreated} />
+      )}
+      {activeModal?.type === "renameFolder" && (
+        <RenameFlowFolderModal projectId={project.id} folder={activeModal.folder} onClose={() => setActiveModal(null)} onRenamed={handleFolderRenamed} />
+      )}
+      {activeModal?.type === "moveFolder" && (
+        <MoveFlowFolderModal projectId={project.id} folder={activeModal.folder} folders={folders} onClose={() => setActiveModal(null)} onMoved={handleFolderMoved} />
+      )}
+      {activeModal?.type === "deleteFolder" && (
+        <DeleteFlowFolderModal projectId={project.id} folder={activeModal.folder} onClose={() => setActiveModal(null)} onDeleted={handleFolderDeleted} />
       )}
       {activeModal?.type === "bindings" && activeModal.refFlow && (
         <FlowNodeBindingsModal

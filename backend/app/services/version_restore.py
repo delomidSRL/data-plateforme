@@ -30,7 +30,7 @@ from app.models.medallion import (
     TransformType,
 )
 from app.models.user import User
-from app.services import dag_render, dbt_project, ssh, version_snapshot, workspace
+from app.services import dag_render, dbt_project, flow_folders, ssh, version_snapshot, workspace
 from app.services.airflow_instances import DeployTarget
 from app.services.medallion_deploy import _deploy_dag_via_ssh, _deploy_files_via_ssh, _resolve_endpoint, _upsert_connection
 
@@ -138,6 +138,31 @@ def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dic
             db.flush()
             live_layers_by_name[snap["name"]] = new_layer
 
+    # Extension M21 (sous-dossiers) — même principe que les couches/flux ci-dessus : différence
+    # d'ensembles par (nom de couche, chemin complet) contre le snapshot, suppression des
+    # dossiers vivants absents (le plus profond d'abord — parent_id n'a pas de ondelete=CASCADE,
+    # voir FlowFolder), puis find-or-create (flow_folders.resolve_or_create_folders) pour le
+    # reste. Les canvas eux-mêmes ne sont jamais supprimés par cette étape (seulement les
+    # dossiers) — un canvas dont le dossier disparaît remonte, voir flow_folders.delete_folder,
+    # mais ici la reconciliation des flux (ci-dessous) réassigne directement folder_id depuis le
+    # snapshot, donc aucun appel à delete_folder n'est nécessaire.
+    layer_name_by_id = {l.id: name for name, l in live_layers_by_name.items()}
+    live_folders = flow_folders.folder_paths_by_project(db, project.id, layer_name_by_id)
+    snapshot_folders = flows_snapshot.get("folders") or []
+    snapshot_folder_keys = {
+        (f.get("layer_name"), tuple((f.get("parent_path") or []) + [f["name"]])) for f in snapshot_folders
+    }
+    stale_folders = sorted(
+        ((key, folder) for key, folder in live_folders.items() if key not in snapshot_folder_keys),
+        key=lambda kv: -len(kv[0][1]),
+    )
+    for _, folder in stale_folders:
+        db.delete(folder)
+    db.flush()
+    folder_id_by_path = flow_folders.resolve_or_create_folders(
+        db, project.id, {name: l.id for name, l in live_layers_by_name.items()}, snapshot_folders,
+    )
+
     live_flows_by_name = {
         f.name: f for f in db.query(Flow).filter(
             Flow.project_id == project.id, Flow.scope.in_([FlowScope.project_master, FlowScope.layer_master, FlowScope.child]),
@@ -154,18 +179,26 @@ def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dic
     for snap in snapshot_flows:
         layer = live_layers_by_name.get(snap["layer_name"]) if snap.get("layer_name") else None
         is_project_master = snap["scope"] == FlowScope.project_master.value
+        # Extension M21 (sous-dossiers) — None si à la racine, chemin introuvable, ou pour tout
+        # flux non scope=child (jamais renseigné pour eux côté capture) : best-effort, même
+        # esprit que le reste de cette fonction (un alias/une couche introuvable ne bloque
+        # jamais toute la restauration).
+        folder_path = snap.get("folder_path")
+        folder_id = folder_id_by_path.get((snap.get("layer_name"), tuple(folder_path))) if folder_path else None
         existing = live_flows_by_name.get(snap["name"])
         if existing is not None:
             existing.description = snap.get("description")
             existing.position_json = snap.get("position_json")
             existing.layer_id = layer.id if layer else None
+            existing.folder_id = folder_id
             if is_project_master:
                 existing.schedule = snap.get("schedule")
         else:
             new_flow = Flow(
                 project_id=project.id, scope=FlowScope(snap["scope"]), name=snap["name"],
                 description=snap.get("description"), position_json=snap.get("position_json"),
-                layer_id=layer.id if layer else None, schedule=snap.get("schedule") if is_project_master else None,
+                layer_id=layer.id if layer else None, folder_id=folder_id,
+                schedule=snap.get("schedule") if is_project_master else None,
             )
             db.add(new_flow)
             db.flush()

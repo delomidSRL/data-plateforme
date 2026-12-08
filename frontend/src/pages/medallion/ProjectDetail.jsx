@@ -954,6 +954,7 @@ export default function ProjectDetail({ readOnly = false }) {
               project={project} datasets={datasets} readOnly={readOnly}
               initialFlowId={deepLinkFlowId ? Number(deepLinkFlowId) : undefined}
               initialNodeId={deepLinkNodeId ? Number(deepLinkNodeId) : undefined}
+              onOpenDataset={handleSelectNode}
             />
           ) : view === "canvas" ? (
             <LineageCanvas

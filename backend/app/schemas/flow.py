@@ -129,6 +129,44 @@ class ProjectLayerOut(BaseModel):
     target_prefix: str | None = None
 
 
+# --- Dossiers (extension M21 — sous-dossiers dans l'explorateur de flux) ---
+
+class FolderCreate(BaseModel):
+    layer_id: int
+    parent_id: int | None = None
+    name: str = Field(min_length=1, max_length=120)
+    position: int = 0
+
+    @model_validator(mode="after")
+    def _trim(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("Le nom du dossier ne peut pas être vide.")
+        return self
+
+
+class FolderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    position: int | None = None
+
+
+class FolderMove(BaseModel):
+    parent_id: int | None = None
+    position: int = 0
+
+
+class FolderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    layer_id: int
+    parent_id: int | None = None
+    name: str
+    position: int
+    created_at: datetime
+
+
 # --- Flux ---
 
 class FlowCreate(BaseModel):
@@ -152,6 +190,11 @@ class FlowUpdate(BaseModel):
     # Module 21 étape 7 §a — cron sur un Master Flow projet HORS domaine ; n'a de sens que pour
     # scope=project_master, rejeté par la route sinon (voir medallion_flows.py::update_flow).
     schedule: str | None = None
+    # Extension M21 (sous-dossiers) — contrairement aux champs ci-dessus, `None` est une valeur
+    # valide à appliquer (déplacer un canvas vers la racine de sa couche) : la route distingue
+    # "absent du corps" de "envoyé à null" via `"folder_id" in payload.model_fields_set`, pas
+    # juste `is not None`. Résolu/validé par flow_folders.move_flow_to_folder (couche + scope).
+    folder_id: int | None = None
 
 
 class FlowOut(BaseModel):
@@ -161,6 +204,7 @@ class FlowOut(BaseModel):
     project_id: int | None
     domain_id: int | None
     layer_id: int | None
+    folder_id: int | None = None
     scope: FlowScope
     name: str
     description: str | None = None
@@ -230,6 +274,13 @@ class FlowEdgeOut(BaseModel):
     from_node_id: int
     to_node_id: int
     condition: FlowEdgeCondition
+
+
+class SyncLineageEdgesResult(BaseModel):
+    """Extension M21 — réponse de POST /{pid}/sync-lineage-edges (voir
+    flow_crud.sync_lineage_edges_for_flow)."""
+    edges_created: int
+    canvases_synced: int
 
 
 class FlowParamCreate(BaseModel):

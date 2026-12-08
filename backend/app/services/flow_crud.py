@@ -84,6 +84,38 @@ def add_node(
     return node
 
 
+def sync_lineage_edges_for_flow(db: Session, flow: Flow) -> list[FlowEdge]:
+    """Extension M21 — auto-génère les arêtes manquantes d'UN canvas à partir de la vraie lignée
+    (`MedallionDataset.upstream_dataset_ids`, la même donnée que `build_lineage_graph` lit pour
+    « Lignée complète »), pour les datasets qui ont chacun un nœud dans CE MÊME canvas. Insertion
+    directe par `db.add()`, jamais via `add_edge` ci-dessous : une arête auto-générée ne doit
+    JAMAIS appeler `flag_structural_change` (basculer `orchestration_mode` legacy->flows à
+    l'insu de l'utilisateur sur un simple ajout de dataset serait une régression silencieuse sur
+    quasiment tous les projets existants) — même principe que flow_bootstrap.py. Additive
+    seulement : n'efface jamais une arête existante, même si la lignée réelle a changé depuis."""
+    nodes = db.query(FlowNode).filter(FlowNode.flow_id == flow.id, FlowNode.kind == FlowNodeKind.DATASET, FlowNode.is_ghost.is_(False)).all()
+    if not nodes:
+        return []
+    node_id_by_dataset_id = {n.dataset_id: n.id for n in nodes}
+    datasets = db.query(MedallionDataset).filter(MedallionDataset.id.in_(node_id_by_dataset_id.keys())).all()
+    existing_pairs = {(e.from_node_id, e.to_node_id) for e in db.query(FlowEdge).filter(FlowEdge.flow_id == flow.id).all()}
+
+    created: list[FlowEdge] = []
+    for dataset in datasets:
+        to_node_id = node_id_by_dataset_id[dataset.id]
+        for upstream_id in dataset.upstream_dataset_ids:
+            from_node_id = node_id_by_dataset_id.get(upstream_id)
+            if from_node_id is None or from_node_id == to_node_id or (from_node_id, to_node_id) in existing_pairs:
+                continue  # amont hors de ce canvas (nœud fantôme ailleurs), ou déjà présente
+            edge = FlowEdge(flow_id=flow.id, from_node_id=from_node_id, to_node_id=to_node_id)
+            db.add(edge)
+            existing_pairs.add((from_node_id, to_node_id))
+            created.append(edge)
+    if created:
+        db.flush()
+    return created
+
+
 def add_edge(db: Session, flow: Flow, from_node_id: int, to_node_id: int) -> FlowEdge:
     node_ids = [n.id for n in db.query(FlowNode).filter(FlowNode.flow_id == flow.id).all()]
     existing_pairs = [(e.from_node_id, e.to_node_id) for e in db.query(FlowEdge).filter(FlowEdge.flow_id == flow.id).all()]

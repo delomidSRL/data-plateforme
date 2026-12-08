@@ -121,14 +121,17 @@ with DAG(
             run_dbt_{{ canvas.safe_name }} >> [{% for m in canvas.ml_nodes %}ml_{{ m.safe_name }}{{ ", " if not loop.last }}{% endfor %}]
 {% endif %}
 {% endfor %}
+{% for a, b in layer.canvas_edges %}
+        {{ a }} >> {{ b }}
+{% endfor %}
 {% endfor %}
 
     dbt_deps >> dbt_seed
-{% if first_dbt_layer_safe_name %}
-    dbt_seed >> {{ first_dbt_layer_safe_name }}
-{% endif %}
-{% for layer in layers[:-1] %}
-    {{ layer.safe_name }} >> {{ layers[loop.index0 + 1].safe_name }}
+{% for root in layer_roots %}
+    dbt_seed >> {{ root }}
+{% endfor %}
+{% for a, b in layer_edges %}
+    {{ a }} >> {{ b }}
 {% endfor %}
 
     dbt_test = PythonOperator(
@@ -140,8 +143,10 @@ with DAG(
             "dbt_target": "{{ project.target.value }}", "subcommand": "test",
         },
     )
-{% if layers %}
-    {{ layers[-1].safe_name }} >> dbt_test
+{% if layer_leaves %}
+{% for leaf in layer_leaves %}
+    {{ leaf }} >> dbt_test
+{% endfor %}
 {% else %}
     dbt_seed >> dbt_test
 {% endif %}

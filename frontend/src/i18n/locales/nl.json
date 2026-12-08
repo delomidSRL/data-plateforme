@@ -1096,6 +1096,12 @@
       "runFlow": {
         "started": "Flow-uitvoering gestart."
       },
+      "syncLineage": {
+        "button": "Randen synchroniseren",
+        "syncing": "Synchroniseren…",
+        "hint": "Voegt ontbrekende verbindingen toe tussen datasets binnen eenzelfde canvas, op basis van de echte afstamming (zoals \"Volledige afstamming\"). Verwijdert nooit een bestaande verbinding.",
+        "done": "{{count}} verbinding(en) toegevoegd op basis van de echte afstamming."
+      },
       "orchestrationBanner": "Flow-gebaseerde orkestratie actief",
       "paramsModal": {
         "toolbarButton": "Parameters",
@@ -1137,6 +1143,7 @@
         "copyTo": "Kopiëren naar…",
         "delete": "Verwijderen",
         "newCanvas": "Nieuw canvas",
+        "newFolder": "Nieuwe map",
         "duplicated": "Flow gedupliceerd.",
         "detachNode": "Verwijderen uit flow",
         "moveNode": "Verplaatsen naar ander canvas",
@@ -1173,6 +1180,29 @@
         "deleting": "Verwijderen…",
         "failed": "Kan deze flow niet verwijderen.",
         "deleted": "Flow verwijderd."
+      },
+      "folderModal": {
+        "newTitle": "Nieuwe map — {{layer}}",
+        "renameTitle": "Map hernoemen",
+        "nameLabel": "Naam",
+        "create": "Aanmaken",
+        "createFailed": "Kan deze map niet aanmaken.",
+        "created": "Map aangemaakt.",
+        "renameFailed": "Kan deze map niet hernoemen.",
+        "renamed": "Map hernoemd.",
+        "moveTo": "Verplaatsen naar…",
+        "moveTitle": "\"{{name}}\" verplaatsen naar…",
+        "moveToRoot": "Hoofdmap van de laag",
+        "move": "Verplaatsen",
+        "moveFailed": "Kan deze map niet verplaatsen.",
+        "moved": "Map verplaatst.",
+        "run": "Canvassen van de map uitvoeren",
+        "deleteTitle": "\"{{name}}\" verwijderen",
+        "deleteWarning": "De inhoud van deze map (submappen en canvassen) verhuist naar de bovenliggende map — er wordt geen flow verwijderd.",
+        "confirmDelete": "Verwijderen",
+        "deleting": "Verwijderen…",
+        "deleteFailed": "Kan deze map niet verwijderen.",
+        "deleted": "Map verwijderd."
       }
     },
     "connectionsLayers": {

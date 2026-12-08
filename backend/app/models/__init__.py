@@ -38,7 +38,7 @@ from app.models.project_file_audit import ProjectFileAudit, ProjectFileAuditActi
 from app.models.project_file_conflict import ConflictStatus, ConflictTrigger, ProjectFileConflict
 from app.models.flow import (
     MedallionDomain, ProjectConnection, ProjectConnectionKind,
-    ProjectLayer, Flow, FlowScope, FlowNode, FlowNodeKind, FlowEdge, FlowEdgeCondition,
+    ProjectLayer, Flow, FlowFolder, FlowScope, FlowNode, FlowNodeKind, FlowEdge, FlowEdgeCondition,
     FlowParam, FlowParamType, FlowRun, FlowRunTrigger, FlowRunState, FlowNodeRun, FlowNodeRunState,
 )
 
@@ -71,6 +71,6 @@ __all__ = [
     "ProjectFileAudit", "ProjectFileAuditAction",
     "ProjectFileConflict", "ConflictStatus", "ConflictTrigger",
     "MedallionDomain", "ProjectConnection", "ProjectConnectionKind",
-    "ProjectLayer", "Flow", "FlowScope", "FlowNode", "FlowNodeKind", "FlowEdge", "FlowEdgeCondition",
+    "ProjectLayer", "Flow", "FlowFolder", "FlowScope", "FlowNode", "FlowNodeKind", "FlowEdge", "FlowEdgeCondition",
     "FlowParam", "FlowParamType", "FlowRun", "FlowRunTrigger", "FlowRunState", "FlowNodeRun", "FlowNodeRunState",
 ]

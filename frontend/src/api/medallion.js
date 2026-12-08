@@ -184,6 +184,19 @@ export const moveDatasetToCanvas = (pid, flowId, did, x = 0, y = 0) => apiFetch(
 // (voir run_scope.compute_flow_scope côté backend), même binding home que les autres boutons RUN.
 export const runFlow = (pid, flowId) => apiFetch(`${base}/${pid}/flows/${flowId}/run`, { method: "POST" });
 
+// Module 21 extension — sous-dossiers de l'explorateur de flux (purement visuels, voir
+// backend/app/services/flow_folders.py).
+export const listFolders = (pid, layer_id) => apiFetch(`${base}/${pid}/folders${layer_id != null ? `?layer_id=${layer_id}` : ""}`);
+export const createFolder = (pid, payload) => apiFetch(`${base}/${pid}/folders`, { method: "POST", body: payload });
+export const updateFolder = (pid, folderId, payload) => apiFetch(`${base}/${pid}/folders/${folderId}`, { method: "PATCH", body: payload });
+export const moveFolder = (pid, folderId, payload) => apiFetch(`${base}/${pid}/folders/${folderId}/move`, { method: "POST", body: payload });
+export const deleteFolder = (pid, folderId) => apiFetch(`${base}/${pid}/folders/${folderId}`, { method: "DELETE" });
+export const runFolder = (pid, folderId) => apiFetch(`${base}/${pid}/folders/${folderId}/run`, { method: "POST" });
+
+// Extension M21 — resynchronise les arêtes de tous les canvas enfants d'un projet depuis la
+// vraie lignée (voir flow_crud.sync_lineage_edges_for_flow côté backend).
+export const syncLineageEdges = (pid) => apiFetch(`${base}/${pid}/sync-lineage-edges`, { method: "POST" });
+
 // Module 21 étape 2/3 — couches projet (project_layers).
 export const listLayers = (pid) => apiFetch(`${base}/${pid}/layers`);
 export const createLayer = (pid, payload) => apiFetch(`${base}/${pid}/layers`, { method: "POST", body: payload });

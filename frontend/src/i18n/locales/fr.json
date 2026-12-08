@@ -1096,6 +1096,12 @@
       "runFlow": {
         "started": "Exécution du flux lancée."
       },
+      "syncLineage": {
+        "button": "Synchroniser les arêtes",
+        "syncing": "Synchronisation…",
+        "hint": "Ajoute les arêtes manquantes entre datasets d'un même canvas, d'après la vraie lignée (comme dans « Lignée complète »). N'efface jamais une arête existante.",
+        "done": "{{count}} arête(s) ajoutée(s) depuis la lignée réelle."
+      },
       "orchestrationBanner": "Orchestration par flux active",
       "paramsModal": {
         "toolbarButton": "Paramètres",
@@ -1137,6 +1143,7 @@
         "copyTo": "Copier vers…",
         "delete": "Supprimer",
         "newCanvas": "Nouveau canvas",
+        "newFolder": "Nouveau dossier",
         "duplicated": "Flux dupliqué.",
         "detachNode": "Retirer du flux",
         "moveNode": "Déplacer vers un autre canvas",
@@ -1173,6 +1180,29 @@
         "deleting": "Suppression…",
         "failed": "Impossible de supprimer ce flux.",
         "deleted": "Flux supprimé."
+      },
+      "folderModal": {
+        "newTitle": "Nouveau dossier — {{layer}}",
+        "renameTitle": "Renommer le dossier",
+        "nameLabel": "Nom",
+        "create": "Créer",
+        "createFailed": "Impossible de créer ce dossier.",
+        "created": "Dossier créé.",
+        "renameFailed": "Impossible de renommer ce dossier.",
+        "renamed": "Dossier renommé.",
+        "moveTo": "Déplacer vers…",
+        "moveTitle": "Déplacer « {{name}} » vers…",
+        "moveToRoot": "Racine de la couche",
+        "move": "Déplacer",
+        "moveFailed": "Impossible de déplacer ce dossier.",
+        "moved": "Dossier déplacé.",
+        "run": "Exécuter les canvas du dossier",
+        "deleteTitle": "Supprimer « {{name}} »",
+        "deleteWarning": "Le contenu de ce dossier (sous-dossiers et canvas) remonte au dossier parent — aucun flux n'est supprimé.",
+        "confirmDelete": "Supprimer",
+        "deleting": "Suppression…",
+        "deleteFailed": "Impossible de supprimer ce dossier.",
+        "deleted": "Dossier supprimé."
       }
     },
     "connectionsLayers": {

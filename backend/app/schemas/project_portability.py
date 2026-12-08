@@ -84,6 +84,17 @@ class ExportedLayer(BaseModel):
     target_prefix: str | None = None
 
 
+class ExportedFlowFolder(BaseModel):
+    """Extension M21 (sous-dossiers) — même convention que le reste de ce module : jamais d'id
+    réel. `parent_path` est le chemin du PARENT uniquement (None à la racine), `name` distinct —
+    même esprit que ExportedLayer/ExportedFlow."""
+
+    layer_name: str
+    parent_path: list[str] | None = None
+    name: str
+    position: int = 0
+
+
 class ExportedFlow(BaseModel):
     name: str
     scope: FlowScope
@@ -91,6 +102,9 @@ class ExportedFlow(BaseModel):
     position_json: dict | None = None
     layer_name: str | None = None
     schedule: str | None = None
+    # Extension M21 (sous-dossiers) — chemin complet (racine -> ... -> son propre dossier
+    # inclus) ; None si à la racine ou pour tout flux non scope=child.
+    folder_path: list[str] | None = None
 
 
 class ExportedFlowNode(BaseModel):
@@ -142,6 +156,9 @@ class ProjectExportBundle(BaseModel):
     # deviennent simplement des no-ops sur ces 6 listes.
     connections: list[ExportedConnection] = Field(default_factory=list)
     layers: list[ExportedLayer] = Field(default_factory=list)
+    # Extension M21 (sous-dossiers) — défaut [] : un bundle antérieur à cette extension reste
+    # valide, _materialize_bundle_flows devient simplement un no-op sur cette liste.
+    flow_folders: list[ExportedFlowFolder] = Field(default_factory=list)
     flows: list[ExportedFlow] = Field(default_factory=list)
     flow_nodes: list[ExportedFlowNode] = Field(default_factory=list)
     flow_edges: list[ExportedFlowEdge] = Field(default_factory=list)

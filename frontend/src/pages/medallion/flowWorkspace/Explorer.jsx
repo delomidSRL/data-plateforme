@@ -4,21 +4,18 @@ import { Icon } from "../../../components/icons.jsx";
 import ExplorerTreeNode from "./ExplorerTreeNode.jsx";
 
 // Module 21 étape 3 — panneau gauche repliable. Construit l'arbre Connexions / Master Flow
-// projet / Couches → Master Flow de couche + canvas enfants à partir de flows/layers/
-// connections déjà chargés par l'appelant (pas de fetch ici). Menu contextuel (nœuds "flow" et
-// groupes "layer") délégué à l'appelant via onContextMenu (étape de construction 10 du plan).
-export default function Explorer({ layers = [], flows = [], connections = [], activeFlowId, onSelectFlow, onContextMenu }) {
+// projet / Couches → Master Flow de couche + sous-dossiers + canvas enfants à partir de
+// flows/layers/connections/folders déjà chargés par l'appelant (pas de fetch ici). Menu
+// contextuel (nœuds "flow", "folder", et groupes "layer") délégué à l'appelant via
+// onContextMenu. Replis (collapsedGroups) et glisser-déposer (onMoveItem) remontés à
+// FlowWorkspace — extension sous-dossiers (décision 6 du plan) : la persistance localStorage
+// des replis doit couvrir les dossiers, pas seulement les couches.
+export default function Explorer({
+  layers = [], flows = [], connections = [], folders = [], activeFlowId, onSelectFlow, onContextMenu,
+  collapsedGroups, onToggleGroup, onMoveItem,
+}) {
   const { t } = useTranslation();
   const [panelCollapsed, setPanelCollapsed] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
-
-  const toggleGroup = (key) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-  };
 
   const tree = useMemo(() => {
     const projectMaster = flows.find((f) => f.scope === "project_master");
@@ -34,23 +31,49 @@ export default function Explorer({ layers = [], flows = [], connections = [], ac
       nodes.push({ type: "flow", key: `flow-${projectMaster.id}`, label: projectMaster.name, flowId: projectMaster.id, master: true, scope: projectMaster.scope });
     }
 
+    // Construction récursive d'un dossier : ses sous-dossiers (triés par position) puis ses
+    // canvas directs — jamais de Master Flow à l'intérieur (toujours à la racine de sa couche).
+    const buildFolderNode = (folder, foldersByParent, flowsByFolder) => ({
+      type: "folder", key: `folder-${folder.id}`, label: folder.name, folderId: folder.id, layerId: folder.layer_id,
+      children: [
+        ...(foldersByParent.get(folder.id) || []).sort((a, b) => a.position - b.position).map((f) => buildFolderNode(f, foldersByParent, flowsByFolder)),
+        ...(flowsByFolder.get(folder.id) || []).map((c) => ({ type: "flow", key: `flow-${c.id}`, label: c.name, flowId: c.id, master: false, scope: c.scope })),
+      ],
+    });
+
     nodes.push({
       type: "group", key: "layers", label: t("medallion.flowWorkspace.explorer.layers"), icon: Icon.folder(),
       children: sortedLayers.map((layer) => {
         const master = flows.find((f) => f.scope === "layer_master" && f.layer_id === layer.id);
+        const layerFolders = folders.filter((f) => f.layer_id === layer.id);
+        const foldersByParent = new Map();
+        layerFolders.forEach((f) => {
+          const key = f.parent_id ?? "root";
+          if (!foldersByParent.has(key)) foldersByParent.set(key, []);
+          foldersByParent.get(key).push(f);
+        });
         const canvases = flows.filter((f) => f.scope === "child" && f.layer_id === layer.id);
+        const flowsByFolder = new Map();
+        canvases.forEach((c) => {
+          const key = c.folder_id ?? "root";
+          if (!flowsByFolder.has(key)) flowsByFolder.set(key, []);
+          flowsByFolder.get(key).push(c);
+        });
+        const rootFolders = (foldersByParent.get("root") || []).sort((a, b) => a.position - b.position);
+        const rootCanvases = flowsByFolder.get("root") || [];
         return {
           type: "group", key: `layer-${layer.id}`, label: layer.name, icon: Icon.folder(), layerId: layer.id,
           children: [
             ...(master ? [{ type: "flow", key: `flow-${master.id}`, label: master.name, flowId: master.id, master: true, scope: master.scope }] : []),
-            ...canvases.map((c) => ({ type: "flow", key: `flow-${c.id}`, label: c.name, flowId: c.id, master: false, scope: c.scope })),
+            ...rootFolders.map((f) => buildFolderNode(f, foldersByParent, flowsByFolder)),
+            ...rootCanvases.map((c) => ({ type: "flow", key: `flow-${c.id}`, label: c.name, flowId: c.id, master: false, scope: c.scope })),
           ],
         };
       }),
     });
 
     return nodes;
-  }, [flows, layers, connections, t]);
+  }, [flows, layers, connections, folders, t]);
 
   if (panelCollapsed) {
     return (
@@ -74,8 +97,8 @@ export default function Explorer({ layers = [], flows = [], connections = [], ac
       </div>
       {tree.map((node) => (
         <ExplorerTreeNode
-          key={node.key} node={node} depth={0} collapsed={collapsedGroups} onToggle={toggleGroup}
-          activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} onContextMenu={onContextMenu}
+          key={node.key} node={node} depth={0} collapsed={collapsedGroups} onToggle={onToggleGroup}
+          activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} onContextMenu={onContextMenu} onMoveItem={onMoveItem}
         />
       ))}
     </div>
