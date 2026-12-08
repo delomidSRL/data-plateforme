@@ -30,7 +30,7 @@ from app.models.medallion import (
     TransformType,
 )
 from app.models.user import User
-from app.services import dag_render, dbt_project, flow_folders, ssh, version_snapshot, workspace
+from app.services import dag_render, dbt_project, flow_folders, layer_groups, ssh, version_snapshot, workspace
 from app.services.airflow_instances import DeployTarget
 from app.services.medallion_deploy import _deploy_dag_via_ssh, _deploy_files_via_ssh, _resolve_endpoint, _upsert_connection
 
@@ -116,8 +116,22 @@ def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dic
 
     connections_by_alias = {c.alias: c for c in db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).all()}
 
+    # Extension M21 (groupes de couches) — même principe de différence d'ensembles par nom que
+    # les couches elles-mêmes (groupes absents du snapshot supprimés, jamais leurs couches
+    # membres — voir layer_groups.delete_group), puis find-or-create pour le reste, résolu AVANT
+    # la boucle des couches ci-dessous pour pouvoir y affecter group_id directement.
+    live_groups_by_name = layer_groups.group_ids_by_project(db, project.id)
+    snapshot_groups = flows_snapshot.get("groups") or []
+    snapshot_group_names = {g["name"] for g in snapshot_groups}
+    for name, group in list(live_groups_by_name.items()):
+        if name not in snapshot_group_names:
+            layer_groups.delete_group(db, group)
+            del live_groups_by_name[name]
+    group_id_by_name = layer_groups.resolve_or_create_groups(db, project.id, snapshot_groups)
+
     for snap in snapshot_layers:
         connection = connections_by_alias.get(snap.get("connection_alias")) if snap.get("connection_alias") else None
+        group_id = group_id_by_name.get(snap.get("group_name")) if snap.get("group_name") else None
         existing = live_layers_by_name.get(snap["name"])
         if existing is not None:
             existing.role = MedallionLayer(snap["role"])
@@ -126,6 +140,7 @@ def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dic
                 existing.target_connection_id = connection.id
             existing.target_schema = snap.get("target_schema")
             existing.target_prefix = snap.get("target_prefix")
+            existing.group_id = group_id
         elif connection is not None:
             # Une couche sans connexion résolue (alias renommé/supprimé depuis la capture) n'est
             # jamais recréée à l'aveugle — best-effort, comme le reste de cette reconciliation.
@@ -133,6 +148,7 @@ def _reconcile_flows(db: Session, project: MedallionProject, flows_snapshot: dic
                 project_id=project.id, name=snap["name"], role=MedallionLayer(snap["role"]),
                 position=snap["position"], target_connection_id=connection.id,
                 target_schema=snap.get("target_schema"), target_prefix=snap.get("target_prefix"),
+                group_id=group_id,
             )
             db.add(new_layer)
             db.flush()

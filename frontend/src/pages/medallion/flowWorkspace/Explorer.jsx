@@ -11,7 +11,7 @@ import ExplorerTreeNode from "./ExplorerTreeNode.jsx";
 // FlowWorkspace — extension sous-dossiers (décision 6 du plan) : la persistance localStorage
 // des replis doit couvrir les dossiers, pas seulement les couches.
 export default function Explorer({
-  layers = [], flows = [], connections = [], folders = [], activeFlowId, onSelectFlow, onContextMenu,
+  layers = [], layerGroups = [], flows = [], connections = [], folders = [], activeFlowId, onSelectFlow, onContextMenu,
   collapsedGroups, onToggleGroup, onMoveItem,
 }) {
   const { t } = useTranslation();
@@ -41,39 +41,63 @@ export default function Explorer({
       ],
     });
 
+    const buildLayerNode = (layer) => {
+      const master = flows.find((f) => f.scope === "layer_master" && f.layer_id === layer.id);
+      const layerFolders = folders.filter((f) => f.layer_id === layer.id);
+      const foldersByParent = new Map();
+      layerFolders.forEach((f) => {
+        const key = f.parent_id ?? "root";
+        if (!foldersByParent.has(key)) foldersByParent.set(key, []);
+        foldersByParent.get(key).push(f);
+      });
+      const canvases = flows.filter((f) => f.scope === "child" && f.layer_id === layer.id);
+      const flowsByFolder = new Map();
+      canvases.forEach((c) => {
+        const key = c.folder_id ?? "root";
+        if (!flowsByFolder.has(key)) flowsByFolder.set(key, []);
+        flowsByFolder.get(key).push(c);
+      });
+      const rootFolders = (foldersByParent.get("root") || []).sort((a, b) => a.position - b.position);
+      const rootCanvases = flowsByFolder.get("root") || [];
+      return {
+        type: "group", key: `layer-${layer.id}`, label: layer.name, icon: Icon.folder(), layerId: layer.id,
+        children: [
+          ...(master ? [{ type: "flow", key: `flow-${master.id}`, label: master.name, flowId: master.id, master: true, scope: master.scope }] : []),
+          ...rootFolders.map((f) => buildFolderNode(f, foldersByParent, flowsByFolder)),
+          ...rootCanvases.map((c) => ({ type: "flow", key: `flow-${c.id}`, label: c.name, flowId: c.id, master: false, scope: c.scope })),
+        ],
+      };
+    };
+
+    // Extension M21 (groupes de couches) — même bucketing que ConnectionsLayersTab.jsx : une
+    // couche groupée est nichée sous un nœud "layerGroup" (rendu une seule fois, à la position
+    // de son premier membre rencontré), une couche non groupée garde son nœud "group" existant
+    // directement sous "layers".
+    const layerGroupById = new Map(layerGroups.map((g) => [g.id, g]));
+    const seenLayerGroups = new Set();
+    const layerChildren = [];
+    for (const layer of sortedLayers) {
+      if (layer.group_id != null && layerGroupById.has(layer.group_id)) {
+        if (seenLayerGroups.has(layer.group_id)) continue;
+        seenLayerGroups.add(layer.group_id);
+        const group = layerGroupById.get(layer.group_id);
+        const members = sortedLayers.filter((l) => l.group_id === layer.group_id);
+        layerChildren.push({
+          type: "layerGroup", key: `layerGroup-${group.id}`, label: group.name, icon: Icon.folder(), groupId: group.id,
+          children: members.map(buildLayerNode),
+        });
+      } else {
+        layerChildren.push(buildLayerNode(layer));
+      }
+    }
+
     nodes.push({
       type: "group", key: "layers", label: t("medallion.flowWorkspace.explorer.layers"), icon: Icon.folder(),
-      children: sortedLayers.map((layer) => {
-        const master = flows.find((f) => f.scope === "layer_master" && f.layer_id === layer.id);
-        const layerFolders = folders.filter((f) => f.layer_id === layer.id);
-        const foldersByParent = new Map();
-        layerFolders.forEach((f) => {
-          const key = f.parent_id ?? "root";
-          if (!foldersByParent.has(key)) foldersByParent.set(key, []);
-          foldersByParent.get(key).push(f);
-        });
-        const canvases = flows.filter((f) => f.scope === "child" && f.layer_id === layer.id);
-        const flowsByFolder = new Map();
-        canvases.forEach((c) => {
-          const key = c.folder_id ?? "root";
-          if (!flowsByFolder.has(key)) flowsByFolder.set(key, []);
-          flowsByFolder.get(key).push(c);
-        });
-        const rootFolders = (foldersByParent.get("root") || []).sort((a, b) => a.position - b.position);
-        const rootCanvases = flowsByFolder.get("root") || [];
-        return {
-          type: "group", key: `layer-${layer.id}`, label: layer.name, icon: Icon.folder(), layerId: layer.id,
-          children: [
-            ...(master ? [{ type: "flow", key: `flow-${master.id}`, label: master.name, flowId: master.id, master: true, scope: master.scope }] : []),
-            ...rootFolders.map((f) => buildFolderNode(f, foldersByParent, flowsByFolder)),
-            ...rootCanvases.map((c) => ({ type: "flow", key: `flow-${c.id}`, label: c.name, flowId: c.id, master: false, scope: c.scope })),
-          ],
-        };
-      }),
+      children: layerChildren,
     });
 
     return nodes;
-  }, [flows, layers, connections, folders, t]);
+  }, [flows, layers, layerGroups, connections, folders, t]);
 
   if (panelCollapsed) {
     return (

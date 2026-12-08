@@ -1263,6 +1263,20 @@
         "targetTitle": "Doel wijzigen — {{name}}",
         "retargetConfirm": "Deze laag heeft al gedeployde datasets — het doel wijzigen kan hun fysieke tabellen wezen maken. Doorgaan?",
         "retargetFailed": "Kan het doel van deze laag niet wijzigen."
+      },
+      "groups": {
+        "newGroup": "Nieuwe groep",
+        "createTitle": "Nieuwe laaggroep",
+        "renameTitle": "Groep hernoemen",
+        "nameLabel": "Naam van de groep",
+        "create": "Groep aanmaken",
+        "createFailed": "Kan deze groep niet aanmaken.",
+        "renameFailed": "Kan deze groep niet hernoemen.",
+        "deleteConfirm": "Groep « {{name}} » verwijderen? De lagen die hij bevat worden niet verwijderd — ze worden ongegroepeerd.",
+        "deleteFailed": "Kan deze groep niet verwijderen.",
+        "assignLabel": "Groep",
+        "noGroup": "Niet gegroepeerd",
+        "assignFailed": "Kan de groep van deze laag niet wijzigen."
       }
     },
     "preflight": {

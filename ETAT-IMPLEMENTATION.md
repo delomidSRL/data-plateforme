@@ -351,6 +351,26 @@ La spec disait « un check en *Bloquer* bloque la promotion » ; M16 n'ayant pas
   `data.onClick` existait déjà dans `FlowNodeWidget`/`DatasetNode` mais n'était jusqu'ici jamais
   alimenté par aucun appelant). Nouveau prop `onOpenDataset`, enfilé
   `ProjectDetail.jsx` → `FlowWorkspace.jsx` → `FlowCanvas.jsx`.
+- Module 21 — **groupes de couches** (08/12) : un projet peut avoir plus de 3 `project_layers`
+  (libellé libre + rôle bronze/silver/gold imposé — ex. `BM_bronze`/`BM_silver`/`BM_gold` et
+  `XY_bronze`/`XY_silver`/`XY_gold` dans un même projet multi-domaine) ; nouveau modèle
+  `LayerGroup` (`project_id`, `name`, `position` des en-têtes entre eux) + `ProjectLayer.
+  group_id` nullable, permettant de regrouper visuellement plusieurs couches sous un même
+  bandeau repliable sans toucher à leur rôle individuel. **Pure étiquette visuelle superposée à
+  l'ordre existant** : `ProjectLayer.position` n'est jamais réécrit (contrairement aux
+  sous-dossiers de canvas, cette colonne est réellement lue par `dag_render`/`dbt_project`/
+  `flow_bootstrap`), le rendu bucketise à la volée (parcourt les couches dans leur `position`,
+  regroupe les membres d'un même groupe sous son en-tête à la position du premier membre
+  rencontré). Les 5 nouvelles routes (`GET/POST /{pid}/layer-groups`, `PATCH`/`DELETE
+  /{pid}/layer-groups/{gid}`, `PATCH /{pid}/layers/{layer_id}/group`) n'appellent jamais
+  `flag_structural_change` : un projet `legacy` qui groupe ses couches reste `legacy`.
+  Suppression d'un groupe = couches membres remises à `group_id=NULL`, jamais supprimées.
+  Capturé dans `flows_snapshot` (M8) et le bundle d'export (étape 10) par **nom stable**, même
+  esprit que les sous-dossiers. UI dans les deux écrans demandés : bandeau repliable dans
+  « Connexions & Couches » (`ConnectionsLayersTab.jsx`, sélecteur de groupe par couche + bouton
+  "+ Nouveau groupe") et nœud `"layerGroup"` dans l'arbre de l'explorateur Flows
+  (`Explorer.jsx`/`ExplorerTreeNode.jsx`), glisser-déposer d'une couche sur un groupe inclus.
+  `tests/test_layer_groups.py`.
 
 ## 5. Écarts / dettes repérées
 

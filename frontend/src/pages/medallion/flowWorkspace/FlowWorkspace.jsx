@@ -22,6 +22,7 @@ import NewFlowFolderModal from "./NewFlowFolderModal.jsx";
 import RenameFlowFolderModal from "./RenameFlowFolderModal.jsx";
 import MoveFlowFolderModal from "./MoveFlowFolderModal.jsx";
 import DeleteFlowFolderModal from "./DeleteFlowFolderModal.jsx";
+import RenameLayerGroupModal from "./RenameLayerGroupModal.jsx";
 
 // Module 21 étape 3 — shell racine du Workspace de flux (remplace l'ancien onglet canvas unique,
 // décision 10 du plan). Possède flows/layers/connections (chargés une fois), un graphCache
@@ -48,6 +49,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
 
   const [flows, setFlows] = useState([]);
   const [layers, setLayers] = useState([]);
+  const [layerGroups, setLayerGroups] = useState([]);
   const [connections, setConnections] = useState([]);
   const [folders, setFolders] = useState([]);
   const [loadError, setLoadError] = useState(null);
@@ -89,11 +91,11 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     let cancelled = false;
     (async () => {
       try {
-        const [flowsList, layersList, connectionsList, foldersList] = await Promise.all([
-          medallionApi.listFlows(project.id), medallionApi.listLayers(project.id), medallionApi.listConnections(project.id),
-          medallionApi.listFolders(project.id),
+        const [flowsList, layersList, layerGroupsList, connectionsList, foldersList] = await Promise.all([
+          medallionApi.listFlows(project.id), medallionApi.listLayers(project.id), medallionApi.listLayerGroups(project.id),
+          medallionApi.listConnections(project.id), medallionApi.listFolders(project.id),
         ]);
-        if (!cancelled) { setFlows(flowsList); setLayers(layersList); setConnections(connectionsList); setFolders(foldersList); }
+        if (!cancelled) { setFlows(flowsList); setLayers(layersList); setLayerGroups(layerGroupsList); setConnections(connectionsList); setFolders(foldersList); }
       } catch (err) {
         if (!cancelled) setLoadError(err.message);
       }
@@ -519,6 +521,19 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
     }
   };
 
+  const handleDeleteLayerGroup = async (group) => {
+    setContextMenu(null);
+    if (!group || !window.confirm(t("medallion.connectionsLayers.groups.deleteConfirm", { name: group.name }))) return;
+    setActionError(null);
+    try {
+      await medallionApi.deleteLayerGroup(project.id, group.id);
+      setLayerGroups((prev) => prev.filter((g) => g.id !== group.id));
+      setLayers((prev) => prev.map((l) => (l.group_id === group.id ? { ...l, group_id: null } : l)));
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
   // Glisser-déposer de réorganisation (canvas/dossier → dossier ou racine de couche) — garde
   // côté client la contrainte "jamais de changement de couche" (le backend ne la vérifie même
   // pas pour folder_id=null puisqu'un flux sans dossier n'a par définition pas de couche à
@@ -537,6 +552,16 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
         if (!folder || folder.layer_id !== target.layerId || folder.id === target.folderId || folder.parent_id === target.folderId) return;
         const updated = await medallionApi.moveFolder(project.id, item.id, { parent_id: target.folderId, position: 0 });
         setFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+      } else if (item.itemType === "layer" && "groupId" in target) {
+        // Extension M21 (groupes de couches) — glisser une couche sur un nœud "layerGroup"
+        // l'affecte à ce groupe (même route que le picker « Grouper… » de Connexions & Couches).
+        // Garde explicite sur "groupId" in target : une couche déposée ailleurs (folder/racine
+        // de couche, qui ne portent pas cette clé) ne doit jamais être traitée comme un
+        // group-assign (target.groupId y serait undefined, donc un dégroupage accidentel).
+        const layer = layerById.get(item.id);
+        if (!layer || layer.group_id === target.groupId) return;
+        const updated = await medallionApi.assignLayerToGroup(project.id, item.id, target.groupId);
+        setLayers((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
       }
     } catch (err) {
       setActionError(err.message);
@@ -574,6 +599,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
 
   const flowById = useMemo(() => new Map(flows.map((f) => [f.id, f])), [flows]);
   const layerById = useMemo(() => new Map(layers.map((l) => [l.id, l])), [layers]);
+  const layerGroupById = useMemo(() => new Map(layerGroups.map((g) => [g.id, g])), [layerGroups]);
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const projectMasterId = useMemo(() => flows.find((f) => f.scope === "project_master")?.id ?? null, [flows]);
 
@@ -642,7 +668,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       <div style={{ display: "flex", gap: 12 }}>
         {!readOnly && (
           <Explorer
-            layers={layers} flows={flows} connections={connections} folders={folders} activeFlowId={activeFlowId}
+            layers={layers} layerGroups={layerGroups} flows={flows} connections={connections} folders={folders} activeFlowId={activeFlowId}
             collapsedGroups={collapsedGroups} onToggleGroup={toggleExplorerGroup} onMoveItem={handleMoveExplorerItem}
             onSelectFlow={(flowId, opts) => (opts?.newTab ? openNewTab(flowId) : navigateTo(activeTabIndex, flowId))}
             onContextMenu={(e, target) => setContextMenu({ x: e.clientX, y: e.clientY, target })}
@@ -779,6 +805,22 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               </button>
             </>
           )}
+          {contextMenu.target.kind === "layerGroup" && (
+            <>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px" }}
+                onClick={() => { setActiveModal({ type: "renameLayerGroup", group: layerGroupById.get(contextMenu.target.groupId) }); setContextMenu(null); }}
+              >
+                {Icon.edit()} {t("medallion.flowWorkspace.contextMenu.rename")}
+              </button>
+              <button
+                type="button" className="btn-ghost" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", color: "var(--danger)" }}
+                onClick={() => handleDeleteLayerGroup(layerGroupById.get(contextMenu.target.groupId))}
+              >
+                {Icon.trash()} {t("medallion.flowWorkspace.contextMenu.delete")}
+              </button>
+            </>
+          )}
           {contextMenu.target.kind === "node" && (
             <>
               {contextMenu.target.node.kind === "FLOW" && (
@@ -872,6 +914,12 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       )}
       {activeModal?.type === "deleteFolder" && (
         <DeleteFlowFolderModal projectId={project.id} folder={activeModal.folder} onClose={() => setActiveModal(null)} onDeleted={handleFolderDeleted} />
+      )}
+      {activeModal?.type === "renameLayerGroup" && (
+        <RenameLayerGroupModal
+          projectId={project.id} group={activeModal.group} onClose={() => setActiveModal(null)}
+          onRenamed={(g) => { setLayerGroups((prev) => prev.map((x) => (x.id === g.id ? g : x))); setActiveModal(null); }}
+        />
       )}
       {activeModal?.type === "bindings" && activeModal.refFlow && (
         <FlowNodeBindingsModal

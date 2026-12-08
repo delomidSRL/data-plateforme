@@ -7,7 +7,7 @@ from app.models.data_source import DataSource
 from app.models.dbt_macro import DbtMacro
 from app.models.dq_flag_registry import DqFlagRegistryEntry
 from app.models.file_import import FileImport, FileImportStatus, FileImportWriteMode, ImportMode
-from app.models.flow import Flow, FlowEdge, FlowNode, FlowParam, FlowScope, ProjectConnection, ProjectLayer
+from app.models.flow import Flow, FlowEdge, FlowNode, FlowParam, FlowScope, LayerGroup, ProjectConnection, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionLayer, MedallionProject
 from app.models.payload_structuration import PayloadStructuration
 from app.models.project_environment_binding import ProjectEnvironmentBinding
@@ -22,12 +22,13 @@ from app.schemas.project_portability import (
     ExportedFlowNode,
     ExportedFlowParam,
     ExportedLayer,
+    ExportedLayerGroup,
     ExportedMacro,
     ExportedStructuration,
     ProjectExportBundle,
     ProjectImportCommit,
 )
-from app.services import file_import as file_import_service, flow_folders, medallion_crud, payload_structure
+from app.services import file_import as file_import_service, flow_folders, layer_groups, medallion_crud, payload_structure
 
 # Platform built-ins (payload_structure.STRUCTURATION_MACROS) — written unconditionally into
 # every project by dbt_project.generate_project_files, so they already exist on any deployment
@@ -113,7 +114,7 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
         for f in db.query(DqFlagRegistryEntry).filter(DqFlagRegistryEntry.flag_name.in_(referenced_flag_names)).all()
     ] if referenced_flag_names else []
 
-    connections, layers, flow_folders_out, flows, flow_nodes, flow_edges, flow_params = _export_layers_and_flows(
+    connections, layers, layer_groups_out, flow_folders_out, flows, flow_nodes, flow_edges, flow_params = _export_layers_and_flows(
         db, project, local_id_by_real_id, is_subset=dataset_ids is not None,
     )
 
@@ -122,7 +123,7 @@ def build_export_bundle(db: Session, project: MedallionProject, dataset_ids: lis
         target=project.home_binding.target.value if project.home_binding else "dev",
         description=project.description, datasets=exported_datasets, structurations=structurations,
         macros=macros, dq_flags=dq_flags, bronze_hints=bronze_hints,
-        connections=connections, layers=layers, flow_folders=flow_folders_out, flows=flows,
+        connections=connections, layers=layers, layer_groups=layer_groups_out, flow_folders=flow_folders_out, flows=flows,
         flow_nodes=flow_nodes, flow_edges=flow_edges, flow_params=flow_params,
     )
 
@@ -139,6 +140,8 @@ def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by
     connection_alias_by_id = {c.id: c.alias for c in connections}
     all_layers = db.query(ProjectLayer).filter(ProjectLayer.project_id == project.id).order_by(ProjectLayer.position).all()
     layer_name_by_id = {l.id: l.name for l in all_layers}
+    all_groups = db.query(LayerGroup).filter(LayerGroup.project_id == project.id).all()
+    group_name_by_id = {g.id: g.name for g in all_groups}
     all_flows = (
         db.query(Flow)
         .filter(Flow.project_id == project.id, Flow.scope.in_([FlowScope.project_master, FlowScope.layer_master, FlowScope.child]))
@@ -162,9 +165,15 @@ def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by
     exported_layers = [
         ExportedLayer(
             name=l.name, role=l.role, position=l.position, connection_alias=connection_alias_by_id.get(l.target_connection_id),
-            target_schema=l.target_schema, target_prefix=l.target_prefix,
+            target_schema=l.target_schema, target_prefix=l.target_prefix, group_name=group_name_by_id.get(l.group_id),
         )
         for l in layers
+    ]
+    # Extension M21 (groupes de couches) — même filtrage que les dossiers ci-dessous en export
+    # sous-ensemble : un groupe n'est inclus que si au moins une couche déjà incluse en est membre.
+    included_group_ids = {l.group_id for l in layers if l.group_id is not None}
+    exported_groups = [
+        ExportedLayerGroup(name=g.name, position=g.position) for g in all_groups if g.id in included_group_ids
     ]
     # Extension M21 (sous-dossiers) — même filtrage que les couches/connexions ci-dessus en
     # export sous-ensemble (is_subset) : flow_folders.serialize_folders retourne TOUS les
@@ -210,7 +219,7 @@ def _export_layers_and_flows(db: Session, project: MedallionProject, local_id_by
                 required=p.required, enum_values=p.enum_values, is_secret_ref=p.is_secret_ref,
             ))
 
-    return exported_connections, exported_layers, exported_folders, exported_flows, flow_nodes_out, flow_edges_out, flow_params_out
+    return exported_connections, exported_layers, exported_groups, exported_folders, exported_flows, flow_nodes_out, flow_edges_out, flow_params_out
 
 
 def commit_import(db: Session, payload: ProjectImportCommit, create_project_fn, current_user, background_tasks) -> MedallionProject:
@@ -343,6 +352,11 @@ def _materialize_bundle_flows(
         db.flush()
         connection_id_by_alias[c.alias] = new_conn.id
 
+    # Extension M21 (groupes de couches) — resolve_or_create_groups (find-or-create) même esprit
+    # que les dossiers plus bas : le cas normal ne trouve jamais rien à réutiliser, mais le cas
+    # target_layer_id peut rencontrer un groupe homonyme déjà présent côté projet cible.
+    group_id_by_name = layer_groups.resolve_or_create_groups(db, project.id, [g.model_dump() for g in bundle.layer_groups])
+
     layer_id_by_name: dict[str, int] = {}
     for l in bundle.layers:
         connection_id = connection_id_by_alias.get(l.connection_alias) if l.connection_alias else None
@@ -351,6 +365,7 @@ def _materialize_bundle_flows(
         new_layer = ProjectLayer(
             project_id=project.id, name=l.name, role=l.role, position=l.position,
             target_connection_id=connection_id, target_schema=l.target_schema, target_prefix=l.target_prefix,
+            group_id=group_id_by_name.get(l.group_name) if l.group_name else None,
         )
         db.add(new_layer)
         db.flush()

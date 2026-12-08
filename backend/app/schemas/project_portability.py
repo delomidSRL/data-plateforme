@@ -82,6 +82,16 @@ class ExportedLayer(BaseModel):
     connection_alias: str | None = None
     target_schema: str | None = None
     target_prefix: str | None = None
+    # Extension M21 (groupes de couches) — nom stable, jamais id réel ; None si non groupée.
+    group_name: str | None = None
+
+
+class ExportedLayerGroup(BaseModel):
+    """Extension M21 (groupes de couches) — même convention que le reste de ce module : jamais
+    d'id réel. Pas de nesting (voir services/layer_groups.py)."""
+
+    name: str
+    position: int = 0
 
 
 class ExportedFlowFolder(BaseModel):
@@ -156,6 +166,9 @@ class ProjectExportBundle(BaseModel):
     # deviennent simplement des no-ops sur ces 6 listes.
     connections: list[ExportedConnection] = Field(default_factory=list)
     layers: list[ExportedLayer] = Field(default_factory=list)
+    # Extension M21 (groupes de couches) — défaut [] : un bundle antérieur à cette extension
+    # reste valide, _materialize_bundle_flows devient simplement un no-op sur cette liste.
+    layer_groups: list[ExportedLayerGroup] = Field(default_factory=list)
     # Extension M21 (sous-dossiers) — défaut [] : un bundle antérieur à cette extension reste
     # valide, _materialize_bundle_flows devient simplement un no-op sur cette liste.
     flow_folders: list[ExportedFlowFolder] = Field(default_factory=list)

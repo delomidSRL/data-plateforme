@@ -1263,6 +1263,20 @@
         "targetTitle": "Changer la cible — {{name}}",
         "retargetConfirm": "Cette couche a déjà des datasets déployés — changer sa cible peut orpheliner leurs tables physiques. Continuer ?",
         "retargetFailed": "Impossible de changer la cible de cette couche."
+      },
+      "groups": {
+        "newGroup": "Nouveau groupe",
+        "createTitle": "Nouveau groupe de couches",
+        "renameTitle": "Renommer le groupe",
+        "nameLabel": "Nom du groupe",
+        "create": "Créer le groupe",
+        "createFailed": "Impossible de créer ce groupe.",
+        "renameFailed": "Impossible de renommer ce groupe.",
+        "deleteConfirm": "Supprimer le groupe « {{name}} » ? Les couches qu'il contient ne sont pas supprimées — elles redeviennent non groupées.",
+        "deleteFailed": "Impossible de supprimer ce groupe.",
+        "assignLabel": "Groupe",
+        "noGroup": "Non groupée",
+        "assignFailed": "Impossible de modifier le groupe de cette couche."
       }
     },
     "preflight": {

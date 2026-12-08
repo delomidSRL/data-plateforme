@@ -1263,6 +1263,20 @@
         "targetTitle": "Change target — {{name}}",
         "retargetConfirm": "This layer already has deployed datasets — changing its target may orphan their physical tables. Continue?",
         "retargetFailed": "Could not change this layer's target."
+      },
+      "groups": {
+        "newGroup": "New group",
+        "createTitle": "New layer group",
+        "renameTitle": "Rename group",
+        "nameLabel": "Group name",
+        "create": "Create group",
+        "createFailed": "Could not create this group.",
+        "renameFailed": "Could not rename this group.",
+        "deleteConfirm": "Delete group \"{{name}}\"? The layers it contains are not deleted — they become ungrouped.",
+        "deleteFailed": "Could not delete this group.",
+        "assignLabel": "Group",
+        "noGroup": "Ungrouped",
+        "assignFailed": "Could not change this layer's group."
       }
     },
     "preflight": {

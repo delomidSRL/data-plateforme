@@ -139,6 +139,29 @@ class ProjectLayer(Base):
     target_connection_id: Mapped[int] = mapped_column(ForeignKey("project_connections.id"), nullable=False)
     target_schema: Mapped[str | None] = mapped_column(String(120), nullable=True)
     target_prefix: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Extension M21 — regroupement purement visuel (LayerGroup ci-dessous), jamais lu par
+    # dag_render/dbt_project/flow_bootstrap : `position` ci-dessus reste la seule chose que ces
+    # compilateurs consultent pour l'ordre des couches.
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("layer_groups.id", ondelete="SET NULL"), nullable=True, index=True)
+
+
+class LayerGroup(Base):
+    """Extension M21 — regroupe plusieurs ProjectLayer entières d'un même projet sous un même
+    libellé (ex. BM_bronze/BM_silver/BM_gold sous « BM »), transverse aux rôles bronze/silver/
+    gold. Pas de nesting (besoin exprimé : un seul niveau). `position` n'ordonne que les EN-TÊTES
+    de groupe entre eux — jamais comparé à ProjectLayer.position (l'ordre de secours réellement
+    lu par dag_render), donc aucune lecture de cette table par dag_render/run_scope/task_ids/M17/
+    les versions au-delà de l'explorateur, Connexions & Couches, et les deux mécanismes de
+    sauvegarde (version_snapshot.py/version_restore.py, project_portability.py) — même garantie
+    que FlowFolder."""
+    __tablename__ = "layer_groups"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_layer_groups_project_name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("medallion_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class FlowFolder(Base):

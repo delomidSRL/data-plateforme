@@ -4,11 +4,11 @@ import yaml
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.flow import Flow, FlowEdge, FlowNode, FlowParam, FlowScope, ProjectConnection, ProjectLayer
+from app.models.flow import Flow, FlowEdge, FlowNode, FlowParam, FlowScope, LayerGroup, ProjectConnection, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionProject, MedallionVersion
 from app.models.project_environment_binding import ProjectEnvironmentBinding
 from app.models.user import User
-from app.services import flow_folders
+from app.services import flow_folders, layer_groups
 
 logger = logging.getLogger("app.version_snapshot")
 
@@ -70,16 +70,21 @@ def _serialize_layers_and_flows(db: Session, project: MedallionProject, datasets
     connection_alias_by_id = {
         c.id: c.alias for c in db.query(ProjectConnection).filter(ProjectConnection.project_id == project.id).all()
     }
+    layer_group_by_id = {g.id: g for g in db.query(LayerGroup).filter(LayerGroup.project_id == project.id).all()}
     layers_out = [
         {
             "name": layer.name, "role": layer.role.value, "position": layer.position,
             "connection_alias": connection_alias_by_id.get(layer.target_connection_id),
             "target_schema": layer.target_schema, "target_prefix": layer.target_prefix,
+            # Extension M21 (groupes de couches) — nom stable, jamais id réel (même convention
+            # que folder_path plus bas) ; None si la couche n'est dans aucun groupe.
+            "group_name": layer_group_by_id[layer.group_id].name if layer.group_id in layer_group_by_id else None,
         }
         for layer in layers
     ]
     layer_name_by_id = {layer.id: layer.name for layer in layers}
     folders_out = flow_folders.serialize_folders(db, project.id, layer_name_by_id)
+    groups_out = layer_groups.serialize_groups(db, project.id)
 
     flows = (
         db.query(Flow)
@@ -124,7 +129,7 @@ def _serialize_layers_and_flows(db: Session, project: MedallionProject, datasets
                 "required": param.required, "enum_values": param.enum_values, "is_secret_ref": param.is_secret_ref,
             })
 
-    return {"layers": layers_out, "folders": folders_out, "flows": flows_out, "nodes": nodes_out, "edges": edges_out, "params": params_out}
+    return {"layers": layers_out, "groups": groups_out, "folders": folders_out, "flows": flows_out, "nodes": nodes_out, "edges": edges_out, "params": params_out}
 
 
 def capture(

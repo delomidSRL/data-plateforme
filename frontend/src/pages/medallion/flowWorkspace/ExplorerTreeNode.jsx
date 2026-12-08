@@ -112,23 +112,61 @@ export default function ExplorerTreeNode({ node, depth, collapsed, onToggle, act
     );
   }
 
+  if (node.type === "layerGroup") {
+    const isCollapsed = collapsed.has(node.key);
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => onToggle(node.key)}
+          onContextMenu={(e) => { e.preventDefault(); onContextMenu(e, { kind: "layerGroup", groupId: node.groupId, label: node.label }); }}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes(ITEM_MIME)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+          onDragEnter={(e) => { if (e.dataTransfer.types.includes(ITEM_MIME)) setDragOver(true); }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            setDragOver(false);
+            const item = readDraggedItem(e);
+            if (item?.itemType === "layer") { e.preventDefault(); onMoveItem(item, { groupId: node.groupId }); }
+          }}
+          style={{ ...rowStyle(depth, false, dragOver), cursor: "pointer", border: "none" }}
+        >
+          <span style={{ width: 14, flexShrink: 0, display: "flex", transform: isCollapsed ? "rotate(-90deg)" : "none", transition: "transform .12s" }}>
+            {Icon.chevronDown()}
+          </span>
+          <span style={{ flexShrink: 0, opacity: .7, display: "flex" }}>{Icon.folder()}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0, fontWeight: 600 }}>{node.label}</span>
+        </button>
+        {!isCollapsed && node.children.map((child) => (
+          <ExplorerTreeNode
+            key={child.key} node={child} depth={depth + 1} collapsed={collapsed} onToggle={onToggle}
+            activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} onContextMenu={onContextMenu} onMoveItem={onMoveItem}
+          />
+        ))}
+      </div>
+    );
+  }
+
   // "group" — cible de drop seulement pour un groupe "layer" (node.layerId défini) : ramène
-  // l'élément déposé à la racine de cette couche.
+  // l'élément déposé à la racine de cette couche. Une couche (node.layerId défini) est en plus
+  // draggable — glissée vers un nœud "layerGroup" (bloc ci-dessus) pour l'y affecter, voir
+  // ITEM_MIME {itemType:"layer"} ; jamais vers un autre nœud "group" (ni "folder"), dont le
+  // onDrop ci-dessus/ci-dessous n'inspecte de toute façon que folder/flow.
   const isCollapsed = collapsed.has(node.key);
   const isLayerGroup = node.layerId != null;
   return (
     <div>
       <button
-        type="button"
+        type="button" draggable={isLayerGroup}
         onClick={() => onToggle(node.key)}
         onContextMenu={(e) => { if (node.layerId != null) { e.preventDefault(); onContextMenu(e, { kind: "layer", layerId: node.layerId, label: node.label }); } }}
+        onDragStart={!isLayerGroup ? undefined : (e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData(ITEM_MIME, JSON.stringify({ itemType: "layer", id: node.layerId })); }}
         onDragOver={!isLayerGroup ? undefined : (e) => { if (e.dataTransfer.types.includes(ITEM_MIME)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
         onDragEnter={!isLayerGroup ? undefined : (e) => { if (e.dataTransfer.types.includes(ITEM_MIME)) setDragOver(true); }}
         onDragLeave={!isLayerGroup ? undefined : () => setDragOver(false)}
         onDrop={!isLayerGroup ? undefined : (e) => {
           setDragOver(false);
           const item = readDraggedItem(e);
-          if (item) { e.preventDefault(); onMoveItem(item, { folderId: null, layerId: node.layerId }); }
+          if (item?.itemType !== "layer") { e.preventDefault(); onMoveItem(item, { folderId: null, layerId: node.layerId }); }
         }}
         style={{ ...rowStyle(depth, false, isLayerGroup && dragOver), cursor: "pointer", border: "none" }}
       >

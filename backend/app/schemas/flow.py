@@ -127,6 +127,48 @@ class ProjectLayerOut(BaseModel):
     target_connection_id: int
     target_schema: str | None = None
     target_prefix: str | None = None
+    group_id: int | None = None
+
+
+# --- Groupes de couches (extension M21 — regroupement visuel de project_layers) ---
+
+class LayerGroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    position: int | None = None
+
+    @model_validator(mode="after")
+    def _trim(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("Le nom du groupe ne peut pas être vide.")
+        return self
+
+
+class LayerGroupUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    position: int | None = None
+
+    @model_validator(mode="after")
+    def _trim(self):
+        if self.name is not None:
+            self.name = self.name.strip()
+            if not self.name:
+                raise ValueError("Le nom du groupe ne peut pas être vide.")
+        return self
+
+
+class LayerGroupOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    name: str
+    position: int
+    created_at: datetime
+
+
+class ProjectLayerGroupAssign(BaseModel):
+    group_id: int | None = None
 
 
 # --- Dossiers (extension M21 — sous-dossiers dans l'explorateur de flux) ---

@@ -7,10 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps_medallion import get_owned_project
 from app.db.session import get_db
-from app.models.flow import Flow, ProjectConnection, ProjectLayer
+from app.models.flow import Flow, LayerGroup, ProjectConnection, ProjectLayer
 from app.models.medallion import MedallionDataset, MedallionProject
-from app.schemas.flow import LayerReorderRequest, ProjectLayerCreate, ProjectLayerOut, ProjectLayerRetarget, ProjectLayerUpdate
-from app.services import flow_crud
+from app.schemas.flow import (
+    LayerGroupCreate, LayerGroupOut, LayerGroupUpdate, LayerReorderRequest, ProjectLayerCreate,
+    ProjectLayerGroupAssign, ProjectLayerOut, ProjectLayerRetarget, ProjectLayerUpdate,
+)
+from app.services import flow_crud, layer_groups
 
 router = APIRouter(prefix="/api/medallion/projects", tags=["medallion-layers"])
 
@@ -20,6 +23,13 @@ def _get_project_layer(pid: int, layer_id: int, db: Session) -> ProjectLayer:
     if layer is None or layer.project_id != pid:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Couche introuvable.")
     return layer
+
+
+def _get_layer_group(pid: int, group_id: int, db: Session) -> LayerGroup:
+    group = db.get(LayerGroup, group_id)
+    if group is None or group.project_id != pid:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Groupe de couches introuvable.")
+    return group
 
 
 @router.get("/{pid}/layers", response_model=list[ProjectLayerOut])
@@ -113,6 +123,59 @@ def delete_layer(pid: int, layer_id: int, project: MedallionProject = Depends(ge
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette couche a des flux (canvas enfant / Master Flow) ; supprimez-les d'abord.")
     db.delete(layer)
     flow_crud.flag_structural_change(db, project.id)
+    db.commit()
+    return None
+
+
+@router.patch("/{pid}/layers/{layer_id}/group", response_model=ProjectLayerOut)
+def assign_layer_group(pid: int, layer_id: int, payload: ProjectLayerGroupAssign, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    """Extension M21 — regroupement purement visuel : contrairement aux autres routes de ce
+    fichier, n'appelle jamais flag_structural_change (voir services/layer_groups.py)."""
+    layer = _get_project_layer(pid, layer_id, db)
+    group = _get_layer_group(pid, payload.group_id, db) if payload.group_id is not None else None
+    layer_groups.assign_layer_to_group(db, layer, group)
+    db.commit()
+    db.refresh(layer)
+    return layer
+
+
+@router.get("/{pid}/layer-groups", response_model=list[LayerGroupOut])
+def list_layer_groups(pid: int, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    return db.query(LayerGroup).filter(LayerGroup.project_id == project.id).order_by(LayerGroup.position, LayerGroup.id).all()
+
+
+@router.post("/{pid}/layer-groups", response_model=LayerGroupOut, status_code=status.HTTP_201_CREATED)
+def create_layer_group(pid: int, payload: LayerGroupCreate, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    try:
+        group = layer_groups.create_group(db, project_id=project.id, name=payload.name, position=payload.position)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce projet a déjà un groupe de couches de ce nom.")
+    db.refresh(group)
+    return group
+
+
+@router.patch("/{pid}/layer-groups/{group_id}", response_model=LayerGroupOut)
+def update_layer_group(pid: int, group_id: int, payload: LayerGroupUpdate, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    group = _get_layer_group(pid, group_id, db)
+    if payload.name is not None:
+        group.name = payload.name
+    if payload.position is not None:
+        group.position = payload.position
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce projet a déjà un groupe de couches de ce nom.")
+    db.refresh(group)
+    return group
+
+
+@router.delete("/{pid}/layer-groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_layer_group(pid: int, group_id: int, project: MedallionProject = Depends(get_owned_project), db: Session = Depends(get_db)):
+    group = _get_layer_group(pid, group_id, db)
+    layer_groups.delete_group(db, group)
     db.commit()
     return None
 

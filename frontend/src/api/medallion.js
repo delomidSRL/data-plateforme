@@ -205,6 +205,14 @@ export const reorderLayers = (pid, layers) => apiFetch(`${base}/${pid}/layers/re
 export const retargetLayer = (pid, layerId, payload) => apiFetch(`${base}/${pid}/layers/${layerId}/target`, { method: "PATCH", body: payload });
 export const deleteLayer = (pid, layerId) => apiFetch(`${base}/${pid}/layers/${layerId}`, { method: "DELETE" });
 
+// Extension M21 — groupes de couches (regroupement purement visuel de plusieurs project_layers,
+// voir backend/app/services/layer_groups.py). assignLayerToGroup(pid, layerId, null) dégroupe.
+export const listLayerGroups = (pid) => apiFetch(`${base}/${pid}/layer-groups`);
+export const createLayerGroup = (pid, payload) => apiFetch(`${base}/${pid}/layer-groups`, { method: "POST", body: payload });
+export const updateLayerGroup = (pid, groupId, payload) => apiFetch(`${base}/${pid}/layer-groups/${groupId}`, { method: "PATCH", body: payload });
+export const deleteLayerGroup = (pid, groupId) => apiFetch(`${base}/${pid}/layer-groups/${groupId}`, { method: "DELETE" });
+export const assignLayerToGroup = (pid, layerId, groupId) => apiFetch(`${base}/${pid}/layers/${layerId}/group`, { method: "PATCH", body: { group_id: groupId } });
+
 // Module 21 étape 2/3 — connexions projet (project_connections).
 export const listConnections = (pid) => apiFetch(`${base}/${pid}/connections`);
 export const createConnection = (pid, payload) => apiFetch(`${base}/${pid}/connections`, { method: "POST", body: payload });

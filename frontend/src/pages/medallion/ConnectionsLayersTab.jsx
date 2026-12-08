@@ -10,6 +10,8 @@ import { Drawer } from "../../components/ui/Drawer.jsx";
 import { Field, Input } from "../../components/ui/Input.jsx";
 import { Icon } from "../../components/icons.jsx";
 import { LAYER_COLOR } from "./layerColors.js";
+import NewLayerGroupModal from "./flowWorkspace/NewLayerGroupModal.jsx";
+import RenameLayerGroupModal from "./flowWorkspace/RenameLayerGroupModal.jsx";
 
 // Module 21 — correctif pré-recette, point 2 : écran « Connexions et couches » du projet,
 // maquette 5 du canvas « Module 21 — Maquettes flux modulaires ». Le backend (connexions +
@@ -35,6 +37,7 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
   const [connections, setConnections] = useState([]);
   const [sources, setSources] = useState([]);
   const [layers, setLayers] = useState([]);
+  const [layerGroups, setLayerGroups] = useState([]);
   const [flows, setFlows] = useState([]);
   const [prodMapping, setProdMapping] = useState({});
   const [loading, setLoading] = useState(true);
@@ -43,6 +46,8 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
   const [declareOpen, setDeclareOpen] = useState(false);
   const [editingConnection, setEditingConnection] = useState(null);
   const [layerDrawer, setLayerDrawer] = useState(null); // { mode: "create" } | { mode: "target", layer }
+  const [groupModal, setGroupModal] = useState(null); // { mode: "create" } | { mode: "rename", group }
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
   const [renamingId, setRenamingId] = useState(null);
   const [renameValue, setRenameValue] = useState("");
   const [testingId, setTestingId] = useState(null);
@@ -52,6 +57,29 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
 
   const sourceById = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
   const sortedLayers = useMemo(() => [...layers].sort((a, b) => a.position - b.position), [layers]);
+  const sortedGroups = useMemo(() => [...layerGroups].sort((a, b) => a.position - b.position), [layerGroups]);
+  const groupById = useMemo(() => new Map(sortedGroups.map((g) => [g.id, g])), [sortedGroups]);
+  // Extension M21 (groupes de couches) — bucketing purement visuel : on parcourt les couches
+  // dans leur ordre `position` existant (jamais réécrit par le regroupement), un groupe est
+  // rendu en bloc à la position de son PREMIER membre rencontré, ses autres membres (même non
+  // contigus) sont rattachés à ce même bloc plutôt que ré-affichés à leur propre emplacement.
+  const sections = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const layer of sortedLayers) {
+      if (layer.group_id != null && groupById.has(layer.group_id)) {
+        if (seen.has(layer.group_id)) continue;
+        seen.add(layer.group_id);
+        out.push({ type: "group", group: groupById.get(layer.group_id), layers: sortedLayers.filter((l) => l.group_id === layer.group_id) });
+      } else {
+        out.push({ type: "layer", layer });
+      }
+    }
+    return out;
+  }, [sortedLayers, groupById]);
+  // Index de chaque couche dans sortedLayers (jamais l'index LOCAL à un bloc de groupe) — c'est
+  // sur CET index que handleReorder/dragIndex/overIndex opèrent, inchangés par le bucketing.
+  const indexInSorted = useMemo(() => new Map(sortedLayers.map((l, i) => [l.id, i])), [sortedLayers]);
   const canvasCountByLayer = useMemo(() => {
     const counts = new Map();
     for (const f of flows) {
@@ -64,13 +92,14 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
     setLoading(true);
     setError("");
     try {
-      const [conns, srcs, lrs, fls] = await Promise.all([
+      const [conns, srcs, lrs, grps, fls] = await Promise.all([
         medallionApi.listConnections(project.id), sourcesApi.listSources(),
-        medallionApi.listLayers(project.id), medallionApi.listFlows(project.id),
+        medallionApi.listLayers(project.id), medallionApi.listLayerGroups(project.id), medallionApi.listFlows(project.id),
       ]);
       setConnections(conns);
       setSources(srcs);
       setLayers(lrs);
+      setLayerGroups(grps);
       setFlows(fls);
       const mappings = await Promise.all(conns.map((c) => medallionApi.getConnectionProdMapping(project.id, c.id).catch(() => null)));
       setProdMapping(Object.fromEntries(conns.map((c, i) => [c.id, mappings[i]])));
@@ -140,6 +169,28 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
     } catch (err) {
       showToast(err.message || t("medallion.connectionsLayers.layers.reorderFailed"));
       load();
+    }
+  };
+
+  const handleDeleteGroup = async (group) => {
+    if (!window.confirm(t("medallion.connectionsLayers.groups.deleteConfirm", { name: group.name }))) return;
+    try {
+      await medallionApi.deleteLayerGroup(project.id, group.id);
+      setLayerGroups((prev) => prev.filter((g) => g.id !== group.id));
+      setLayers((prev) => prev.map((l) => (l.group_id === group.id ? { ...l, group_id: null } : l)));
+    } catch (err) {
+      showToast(err.message || t("medallion.connectionsLayers.groups.deleteFailed"));
+    }
+  };
+
+  const handleAssignGroup = async (layer, groupId) => {
+    const previous = layer.group_id;
+    setLayers((prev) => prev.map((l) => (l.id === layer.id ? { ...l, group_id: groupId } : l)));
+    try {
+      await medallionApi.assignLayerToGroup(project.id, layer.id, groupId);
+    } catch (err) {
+      showToast(err.message || t("medallion.connectionsLayers.groups.assignFailed"));
+      setLayers((prev) => prev.map((l) => (l.id === layer.id ? { ...l, group_id: previous } : l)));
     }
   };
 
@@ -226,58 +277,61 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
             <div className="field-label" style={{ marginBottom: 2 }}>{t("medallion.connectionsLayers.layers.title")}</div>
             <p className="page-desc" style={{ margin: 0, fontSize: 11.5 }}>{t("medallion.connectionsLayers.layers.caption")}</p>
           </div>
-          {!readOnly && <Button className="inline" onClick={() => setLayerDrawer({ mode: "create" })}>{Icon.plus()} {t("medallion.connectionsLayers.layers.newLayer")}</Button>}
+          {!readOnly && (
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button className="inline" variant="ghost" onClick={() => setGroupModal({ mode: "create" })}>{Icon.folder()} {t("medallion.connectionsLayers.groups.newGroup")}</Button>
+              <Button className="inline" onClick={() => setLayerDrawer({ mode: "create" })}>{Icon.plus()} {t("medallion.connectionsLayers.layers.newLayer")}</Button>
+            </div>
+          )}
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           {sortedLayers.length === 0 && <div style={{ color: "var(--text-muted)", fontSize: 12.5, padding: "8px 4px" }}>{t("medallion.connectionsLayers.layers.empty")}</div>}
-          {sortedLayers.map((layer, i) => {
-            const conn = connections.find((c) => c.id === layer.target_connection_id);
-            const target = layer.target_prefix ? `S3 · ${layer.target_prefix}` : layer.target_schema;
-            const canvasCount = canvasCountByLayer.get(layer.id) || 0;
-            return (
-              <div
-                key={layer.id}
-                draggable={!readOnly}
-                onDragStart={(e) => { setDragIndex(i); e.dataTransfer.effectAllowed = "move"; }}
-                onDragOver={(e) => { if (dragIndex !== null && dragIndex !== i) { e.preventDefault(); setOverIndex(i); } }}
-                onDragLeave={() => setOverIndex((prev) => (prev === i ? null : prev))}
-                onDrop={(e) => { e.preventDefault(); if (dragIndex !== null && dragIndex !== i) handleReorder(dragIndex, i); setDragIndex(null); setOverIndex(null); }}
-                onDragEnd={() => { setDragIndex(null); setOverIndex(null); }}
-                style={{
-                  display: "flex", alignItems: "center", gap: 10, padding: "9px 6px",
-                  borderTop: overIndex === i ? "2px solid var(--ember)" : "2px solid transparent",
-                  opacity: dragIndex === i ? 0.5 : 1,
-                }}
-              >
-                {!readOnly && <span style={{ cursor: "grab", color: "var(--text-muted)", fontSize: 13 }}>⋮⋮</span>}
-                <span style={{ width: 9, height: 9, borderRadius: "50%", background: LAYER_COLOR[layer.role], flexShrink: 0 }} />
-                {renamingId === layer.id ? (
-                  <input
-                    className="input" autoFocus value={renameValue} onChange={(e) => setRenameValue(e.target.value)}
-                    onBlur={() => submitRename(layer)}
-                    onKeyDown={(e) => { if (e.key === "Enter") submitRename(layer); if (e.key === "Escape") setRenamingId(null); }}
-                    style={{ width: 160 }}
-                  />
-                ) : (
-                  <span style={{ fontWeight: 600, width: 160, flexShrink: 0 }}>{layer.name}</span>
-                )}
-                <Badge tone="neutral">{ROLE_LABEL[layer.role]}</Badge>
-                <span style={{ fontFamily: "var(--font-m)", fontSize: 12, color: "var(--text-muted)", flex: 1 }}>
-                  {conn ? `${conn.alias} · ${target || "—"}` : "—"}
-                </span>
-                <span style={{ fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                  {t("medallion.connectionsLayers.layers.canvasCount", { count: canvasCount })}
-                </span>
+          {sections.map((section) => section.type === "layer" ? (
+            <LayerRow
+              key={section.layer.id} layer={section.layer} i={indexInSorted.get(section.layer.id)}
+              connections={connections} canvasCountByLayer={canvasCountByLayer} layerGroups={sortedGroups}
+              readOnly={readOnly} dragIndex={dragIndex} overIndex={overIndex} setDragIndex={setDragIndex} setOverIndex={setOverIndex}
+              handleReorder={handleReorder} renamingId={renamingId} renameValue={renameValue} setRenameValue={setRenameValue}
+              startRename={startRename} submitRename={submitRename} setRenamingId={setRenamingId}
+              setLayerDrawer={setLayerDrawer} handleDeleteLayer={handleDeleteLayer} handleAssignGroup={handleAssignGroup}
+              t={t}
+            />
+          ) : (
+            <div key={`group-${section.group.id}`} style={{ border: "1px solid var(--border)", borderRadius: 8, marginBottom: 2 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 8px", background: "var(--surface-muted, rgba(0,0,0,.02))" }}>
+                <button
+                  type="button" className="btn-icon" style={{ width: 20, height: 20 }}
+                  onClick={() => setCollapsedGroups((prev) => { const next = new Set(prev); if (next.has(section.group.id)) next.delete(section.group.id); else next.add(section.group.id); return next; })}
+                >
+                  {collapsedGroups.has(section.group.id) ? Icon.chevronRight() : Icon.chevronDown()}
+                </button>
+                {Icon.folder()}
+                <span style={{ fontWeight: 600, flex: 1 }}>{section.group.name}</span>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{t("medallion.connectionsLayers.layers.canvasCount", { count: section.layers.length })}</span>
                 {!readOnly && (
                   <div style={{ display: "flex", gap: 4 }}>
-                    <button className="btn-ghost" style={{ padding: "5px 8px", fontSize: 12 }} onClick={() => startRename(layer)}>{t("common.rename")}</button>
-                    <button className="btn-ghost" style={{ padding: "5px 8px", fontSize: 12 }} onClick={() => setLayerDrawer({ mode: "target", layer })}>{t("medallion.connectionsLayers.layers.changeTarget")}</button>
-                    <button className="btn-icon" title={t("common.delete")} onClick={() => handleDeleteLayer(layer)}>{Icon.trash()}</button>
+                    <button className="btn-ghost" style={{ padding: "5px 8px", fontSize: 12 }} onClick={() => setGroupModal({ mode: "rename", group: section.group })}>{t("common.rename")}</button>
+                    <button className="btn-icon" title={t("common.delete")} onClick={() => handleDeleteGroup(section.group)}>{Icon.trash()}</button>
                   </div>
                 )}
               </div>
-            );
-          })}
+              {!collapsedGroups.has(section.group.id) && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, padding: "2px 4px 4px 20px" }}>
+                  {section.layers.map((layer) => (
+                    <LayerRow
+                      key={layer.id} layer={layer} i={indexInSorted.get(layer.id)}
+                      connections={connections} canvasCountByLayer={canvasCountByLayer} layerGroups={sortedGroups}
+                      readOnly={readOnly} dragIndex={dragIndex} overIndex={overIndex} setDragIndex={setDragIndex} setOverIndex={setOverIndex}
+                      handleReorder={handleReorder} renamingId={renamingId} renameValue={renameValue} setRenameValue={setRenameValue}
+                      startRename={startRename} submitRename={submitRename} setRenamingId={setRenamingId}
+                      setLayerDrawer={setLayerDrawer} handleDeleteLayer={handleDeleteLayer} handleAssignGroup={handleAssignGroup}
+                      t={t}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -313,7 +367,83 @@ export default function ConnectionsLayersTab({ project, readOnly }) {
           onUpdated={(l) => { setLayers((prev) => prev.map((x) => (x.id === l.id ? l : x))); setLayerDrawer(null); }}
         />
       )}
+
+      {groupModal?.mode === "create" && (
+        <NewLayerGroupModal
+          projectId={project.id} onClose={() => setGroupModal(null)}
+          onCreated={(g) => { setLayerGroups((prev) => [...prev, g]); setGroupModal(null); }}
+        />
+      )}
+
+      {groupModal?.mode === "rename" && (
+        <RenameLayerGroupModal
+          projectId={project.id} group={groupModal.group} onClose={() => setGroupModal(null)}
+          onRenamed={(g) => { setLayerGroups((prev) => prev.map((x) => (x.id === g.id ? g : x))); setGroupModal(null); }}
+        />
+      )}
     </>
+  );
+}
+
+function LayerRow({
+  layer, i, connections, canvasCountByLayer, layerGroups, readOnly, dragIndex, overIndex, setDragIndex, setOverIndex,
+  handleReorder, renamingId, renameValue, setRenameValue, startRename, submitRename, setRenamingId, setLayerDrawer,
+  handleDeleteLayer, handleAssignGroup, t,
+}) {
+  const conn = connections.find((c) => c.id === layer.target_connection_id);
+  const target = layer.target_prefix ? `S3 · ${layer.target_prefix}` : layer.target_schema;
+  const canvasCount = canvasCountByLayer.get(layer.id) || 0;
+  return (
+    <div
+      draggable={!readOnly}
+      onDragStart={(e) => { setDragIndex(i); e.dataTransfer.effectAllowed = "move"; }}
+      onDragOver={(e) => { if (dragIndex !== null && dragIndex !== i) { e.preventDefault(); setOverIndex(i); } }}
+      onDragLeave={() => setOverIndex((prev) => (prev === i ? null : prev))}
+      onDrop={(e) => { e.preventDefault(); if (dragIndex !== null && dragIndex !== i) handleReorder(dragIndex, i); setDragIndex(null); setOverIndex(null); }}
+      onDragEnd={() => { setDragIndex(null); setOverIndex(null); }}
+      style={{
+        display: "flex", alignItems: "center", gap: 10, padding: "9px 6px",
+        borderTop: overIndex === i ? "2px solid var(--ember)" : "2px solid transparent",
+        opacity: dragIndex === i ? 0.5 : 1,
+      }}
+    >
+      {!readOnly && <span style={{ cursor: "grab", color: "var(--text-muted)", fontSize: 13 }}>⋮⋮</span>}
+      <span style={{ width: 9, height: 9, borderRadius: "50%", background: LAYER_COLOR[layer.role], flexShrink: 0 }} />
+      {renamingId === layer.id ? (
+        <input
+          className="input" autoFocus value={renameValue} onChange={(e) => setRenameValue(e.target.value)}
+          onBlur={() => submitRename(layer)}
+          onKeyDown={(e) => { if (e.key === "Enter") submitRename(layer); if (e.key === "Escape") setRenamingId(null); }}
+          style={{ width: 160 }}
+        />
+      ) : (
+        <span style={{ fontWeight: 600, width: 160, flexShrink: 0 }}>{layer.name}</span>
+      )}
+      <Badge tone="neutral">{ROLE_LABEL[layer.role]}</Badge>
+      <span style={{ fontFamily: "var(--font-m)", fontSize: 12, color: "var(--text-muted)", flex: 1 }}>
+        {conn ? `${conn.alias} · ${target || "—"}` : "—"}
+      </span>
+      <span style={{ fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+        {t("medallion.connectionsLayers.layers.canvasCount", { count: canvasCount })}
+      </span>
+      {!readOnly && (
+        <>
+          <select
+            className="input" style={{ fontSize: 12, padding: "4px 6px", width: 130 }}
+            value={layer.group_id ?? ""} title={t("medallion.connectionsLayers.groups.assignLabel")}
+            onChange={(e) => handleAssignGroup(layer, e.target.value === "" ? null : Number(e.target.value))}
+          >
+            <option value="">{t("medallion.connectionsLayers.groups.noGroup")}</option>
+            {layerGroups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+          </select>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button className="btn-ghost" style={{ padding: "5px 8px", fontSize: 12 }} onClick={() => startRename(layer)}>{t("common.rename")}</button>
+            <button className="btn-ghost" style={{ padding: "5px 8px", fontSize: 12 }} onClick={() => setLayerDrawer({ mode: "target", layer })}>{t("medallion.connectionsLayers.layers.changeTarget")}</button>
+            <button className="btn-icon" title={t("common.delete")} onClick={() => handleDeleteLayer(layer)}>{Icon.trash()}</button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
