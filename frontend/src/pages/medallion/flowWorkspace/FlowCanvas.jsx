@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, Panel, Handle, Position } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -237,9 +237,13 @@ function FlowCanvasInner({
   // Sélection multiple de nœuds (rectangle Shift+glisser, ou Ctrl/Cmd+clic nœud par nœud — voir
   // la garde posée dans DatasetNode plus haut) — remontée telle quelle à FlowWorkspace.jsx, qui
   // seul connaît project/flows/layers/datasets nécessaires pour proposer "Déplacer vers…".
-  const handleSelectionChange = ({ nodes: selected }) => {
+  // useCallback — identité stable obligatoire : @xyflow/react ré-abonne son SelectionListener
+  // interne à chaque changement d'identité de cette prop, donc une fonction recréée à chaque
+  // rendu déclenche un setState (remontée dans FlowWorkspace) → re-rendu → nouvelle fonction →
+  // boucle infinie (React #185 observé en prod avant ce correctif).
+  const handleSelectionChange = useCallback(({ nodes: selected }) => {
     onSelectionChange?.(selected.map((n) => n.id));
-  };
+  }, [onSelectionChange]);
 
   const handleDragOver = (e) => {
     if (!canDrop) return;
@@ -446,9 +450,13 @@ export default function FlowCanvas({
     const raw = rawEdges.find((e) => String(e.id) === edge.id);
     if (raw) onDeleteEdge?.(raw);
   };
-  const handleSelectionChange = (ids) => {
+  // useCallback — même raison que son homonyme dans FlowCanvasInner ci-dessus : cette fonction
+  // retraverse encore une couche de props avant d'atteindre @xyflow/react, donc son identité doit
+  // elle aussi rester stable tant que `onSelectionChange` (fourni par FlowWorkspace.jsx) et
+  // `rawNodeById` (déjà mémoïsé sur `rawNodes`) ne changent pas.
+  const handleSelectionChange = useCallback((ids) => {
     onSelectionChange?.(ids.map((id) => rawNodeById[id]).filter(Boolean));
-  };
+  }, [onSelectionChange, rawNodeById]);
 
   return (
     <div style={{ height: "calc(100vh - 360px)", minHeight: 480, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
