@@ -155,7 +155,7 @@ def _register_platform_sources(db: Session, stack: InfraStack, server: Server, d
 
     postgres = decrypted_services.get("postgres")
     if postgres and postgres.get("enabled"):
-        existing = db.query(DataSource).filter(DataSource.stack_id == stack.id, DataSource.type == DataSourceType.postgresql).first()
+        existing = db.query(DataSource).filter(DataSource.stack_id == stack.id, DataSource.type == DataSourceType.postgresql, DataSource.origin == DataSourceOrigin.platform).first()
         source = existing or DataSource(stack_id=stack.id, origin=DataSourceOrigin.platform, type=DataSourceType.postgresql)
         source.name = f"{stack.name} · PostgreSQL"
         source.host = server.hostname
@@ -169,7 +169,7 @@ def _register_platform_sources(db: Session, stack: InfraStack, server: Server, d
 
     minio = decrypted_services.get("minio")
     if minio and minio.get("enabled"):
-        existing = db.query(DataSource).filter(DataSource.stack_id == stack.id, DataSource.type == DataSourceType.minio).first()
+        existing = db.query(DataSource).filter(DataSource.stack_id == stack.id, DataSource.type == DataSourceType.minio, DataSource.origin == DataSourceOrigin.platform).first()
         source = existing or DataSource(stack_id=stack.id, origin=DataSourceOrigin.platform, type=DataSourceType.minio)
         source.name = f"{stack.name} · MinIO"
         source.host = server.hostname

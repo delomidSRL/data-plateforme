@@ -70,7 +70,8 @@ def _minio_client(conn_id: str):
     conn = BaseHook.get_connection(conn_id)
     extra = conn.extra_dejson or {}
     secure = bool(extra.get("secure", False))
-    return Minio(f"{conn.host}:{conn.port}", access_key=conn.login, secret_key=conn.password, secure=secure)
+    region = extra.get("region") or None
+    return Minio(f"{conn.host}:{conn.port}", access_key=conn.login, secret_key=conn.password, secure=secure, region=region)
 
 
 def _ensure_control_table(warehouse_engine) -> None:

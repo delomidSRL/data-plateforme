@@ -121,7 +121,10 @@ async def _upsert_connection(db: Session, base_url: str, admin_user: str, admin_
     if source.type == DataSourceType.minio:
         import json
 
-        extra = json.dumps({"secure": bool((source.options or {}).get("secure", False))})
+        extra = json.dumps({
+            "secure": bool((source.options or {}).get("secure", False)),
+            "region": (source.options or {}).get("region") or None,
+        })
     conn_kwargs = dict(
         connection_id=conn_id, conn_type=_CONN_TYPE_MAP[source.type],
         host=host, login=source.username, conn_password=secret,
