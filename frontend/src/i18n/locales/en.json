@@ -1079,6 +1079,13 @@
         "move": "Move",
         "moveFailed": "Could not move this dataset.",
         "moved": "Dataset moved to the other canvas.",
+        "selectionCount": "{{count}} node(s) selected",
+        "selectionMove": "Move to a canvas…",
+        "selectionClear": "Clear selection",
+        "moveManyTitle": "Move {{count}} datasets to…",
+        "moveManyMixedLayers": "The selection contains datasets from different layers — they can't be moved together.",
+        "moveManyFailed": "Could not move these datasets.",
+        "movedMany": "{{count}} dataset(s) moved to the other canvas.",
         "runStatus": {
           "running": "running",
           "success": "success",

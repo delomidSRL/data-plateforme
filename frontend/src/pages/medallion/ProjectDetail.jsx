@@ -111,7 +111,15 @@ export default function ProjectDetail({ readOnly = false }) {
     setStructurationTargetId(null);
     setStructurationStage(null);
     setStructurationGuided(false);
+    // Réorganisation Erasmus / §0 suite — "Terminer" matérialise 01_unpacked/02_typed comme de
+    // vraies lignes MedallionDataset (upsert_dataset_internal) ; sans ce refresh, `datasets`
+    // (état de ProjectDetail) ne les contient pas encore, donc tout ce qui en dépend échoue
+    // silencieusement : l'onglet Flows résout ses nœuds via `datasets` (pas `lineage`) et
+    // affiche ces deux nœuds comme vides/non cliquables, et ouvrir l'un ou l'autre (Flows ou
+    // Lignée complète, via selectedDataset = datasets.find(...)) retombe sur le formulaire
+    // générique "Ajouter un dataset" (bronze) faute de le trouver.
     fetchLineage().then(setLineage);
+    medallionApi.listDatasets(id).then(setDatasets);
   };
   const [hasProdEnvironment, setHasProdEnvironment] = useState(false); // Module 17 §5.3.1
   const [hasProdBinding, setHasProdBinding] = useState(false);
@@ -597,7 +605,11 @@ export default function ProjectDetail({ readOnly = false }) {
   // real 02_typed dataset's own (id, name) once it's a real silver row — same convention
   // openAnnotatedDataset/openValidatedDataset/openQuarantineDataset already use one stage later
   // (strip the known prefix if present; a no-op for the bare bronze name).
-  const openStandardizedDataset = (upstreamId, name) => {
+  // `flowId` (3rd arg, optional) — Flows tab's "+" chain passes its own active canvas id here so
+  // every stage lands together in the SAME canvas (medallion_crud._attach_dataset_to_canvas
+  // already validates/honors DatasetCreate.flow_id); Lignée complète never passes it, so its
+  // behavior is unchanged — the dataset falls back to the layer's default canvas, as before.
+  const openStandardizedDataset = (upstreamId, name, flowId) => {
     const bronzeName = name.replace(/^02_typed_/, "");
     setPanel({
       defaultLayer: "silver",
@@ -606,6 +618,7 @@ export default function ProjectDetail({ readOnly = false }) {
         dbtModelName: `03_standardized_${bronzeName}`,
         upstreamIds: [upstreamId],
         sql: `SELECT *\nFROM {{ ref('02_typed_${bronzeName}') }}\n`,
+        flowId,
       },
     });
   };
@@ -616,7 +629,7 @@ export default function ProjectDetail({ readOnly = false }) {
   // to each other — both read 04_annotated directly). The bronze name is recovered from the
   // clicked node's own name/prefix rather than passed separately, same convention
   // LineageCanvas.jsx's badge detection and dbt_project.py's file naming both already use.
-  const openAnnotatedDataset = (standardizedId, standardizedName) => {
+  const openAnnotatedDataset = (standardizedId, standardizedName, flowId) => {
     const bronzeName = standardizedName.replace(/^03_standardized_/, "");
     setPanel({
       defaultLayer: "silver",
@@ -625,10 +638,11 @@ export default function ProjectDetail({ readOnly = false }) {
         dbtModelName: `04_annotated_${bronzeName}`,
         upstreamIds: [standardizedId],
         sql: `SELECT *\nFROM {{ ref('${standardizedName}') }}\n`,
+        flowId,
       },
     });
   };
-  const openValidatedDataset = (annotatedId, annotatedName) => {
+  const openValidatedDataset = (annotatedId, annotatedName, flowId) => {
     const bronzeName = annotatedName.replace(/^04_annotated_/, "");
     setPanel({
       defaultLayer: "silver",
@@ -637,10 +651,11 @@ export default function ProjectDetail({ readOnly = false }) {
         dbtModelName: `05_validated_${bronzeName}`,
         upstreamIds: [annotatedId],
         sql: `SELECT *\nFROM {{ ref('${annotatedName}') }}\n`,
+        flowId,
       },
     });
   };
-  const openQuarantineDataset = (annotatedId, annotatedName) => {
+  const openQuarantineDataset = (annotatedId, annotatedName, flowId) => {
     const bronzeName = annotatedName.replace(/^04_annotated_/, "");
     setPanel({
       defaultLayer: "silver",
@@ -649,6 +664,7 @@ export default function ProjectDetail({ readOnly = false }) {
         dbtModelName: `05_quarantine_${bronzeName}`,
         upstreamIds: [annotatedId],
         sql: `SELECT *\nFROM {{ ref('${annotatedName}') }}\n`,
+        flowId,
       },
     });
   };
@@ -962,6 +978,11 @@ export default function ProjectDetail({ readOnly = false }) {
               initialFlowId={deepLinkFlowId ? Number(deepLinkFlowId) : undefined}
               initialNodeId={deepLinkNodeId ? Number(deepLinkNodeId) : undefined}
               onOpenDataset={handleSelectNode}
+              onOpenStructuration={openStructuration}
+              onCreateStandardized={openStandardizedDataset}
+              onCreateAnnotated={openAnnotatedDataset}
+              onCreateValidated={openValidatedDataset}
+              onCreateQuarantine={openQuarantineDataset}
             />
           ) : view === "canvas" ? (
             <LineageCanvas
@@ -1050,7 +1071,7 @@ export default function ProjectDetail({ readOnly = false }) {
           onClose={() => { setPanel(null); loadPublications(); loadDashboards(); }}
           onSaved={onDatasetSaved}
           onDeleted={onDatasetDeleted}
-          onStructurationSaved={() => fetchLineage().then(setLineage)}
+          onStructurationSaved={() => { fetchLineage().then(setLineage); medallionApi.listDatasets(id).then(setDatasets); }}
           readOnly={readOnly}
           onViewCode={(datasetId) => { setPanel(null); setCodeInitialDatasetId(datasetId); setTab("code"); }}
         />

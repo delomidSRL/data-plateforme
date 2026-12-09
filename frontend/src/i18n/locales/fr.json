@@ -1079,6 +1079,13 @@
         "move": "Déplacer",
         "moveFailed": "Impossible de déplacer ce dataset.",
         "moved": "Dataset déplacé vers l'autre canvas.",
+        "selectionCount": "{{count}} nœud(s) sélectionné(s)",
+        "selectionMove": "Déplacer vers un canvas…",
+        "selectionClear": "Désélectionner",
+        "moveManyTitle": "Déplacer {{count}} datasets vers…",
+        "moveManyMixedLayers": "La sélection contient des datasets de couches différentes — impossible de les déplacer ensemble.",
+        "moveManyFailed": "Impossible de déplacer ces datasets.",
+        "movedMany": "{{count}} dataset(s) déplacé(s) vers l'autre canvas.",
         "runStatus": {
           "running": "en cours",
           "success": "succès",

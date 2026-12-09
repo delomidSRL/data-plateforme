@@ -17,6 +17,7 @@ import FlowParamsModal from "./FlowParamsModal.jsx";
 import FlowNodeBindingsModal from "./FlowNodeBindingsModal.jsx";
 import CopyCanvasModal from "./CopyCanvasModal.jsx";
 import MoveNodeToCanvasModal from "./MoveNodeToCanvasModal.jsx";
+import MoveNodesToCanvasModal from "./MoveNodesToCanvasModal.jsx";
 import FlowValidateModal from "./FlowValidateModal.jsx";
 import NewFlowFolderModal from "./NewFlowFolderModal.jsx";
 import RenameFlowFolderModal from "./RenameFlowFolderModal.jsx";
@@ -30,13 +31,20 @@ import RenameLayerGroupModal from "./RenameLayerGroupModal.jsx";
 // historique de drill-down par onglet en mémoire (décision 14) et persistance localStorage de
 // la LISTE des onglets + l'onglet actif seulement (décision 3 — le viewport, décision 2, et
 // l'historique de drill-down restent en mémoire, perdus au rechargement, ce qui est voulu).
-export default function FlowWorkspace({ project, datasets = [], readOnly = false, initialFlowId, initialNodeId, onOpenDataset }) {
+export default function FlowWorkspace({
+  project, datasets = [], readOnly = false, initialFlowId, initialNodeId, onOpenDataset,
+  onOpenStructuration, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine,
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const showToast = useToast();
   const storageKey = `medallion.flowWorkspace.tabs.${project.id}`;
   const [contextMenu, setContextMenu] = useState(null);
   const [activeModal, setActiveModal] = useState(null);
+  // Sélection multiple de nœuds sur le canvas actif (rectangle Shift+glisser ou Ctrl/Cmd+clic,
+  // voir FlowCanvas.jsx) — nœuds bruts (kind/dataset_id/is_ghost), vidée au changement d'onglet
+  // ci-dessous pour ne jamais proposer de déplacer des nœuds d'un canvas qui n'est plus affiché.
+  const [selectedNodes, setSelectedNodes] = useState([]);
   // Erreur inline près du canvas (décision 8) — réutilisée pour tout échec de mutation ponctuelle
   // sans modale dédiée (glisser-déposer, "Dupliquer").
   const [actionError, setActionError] = useState(null);
@@ -173,6 +181,7 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
 
   useEffect(() => {
     if (activeFlowId != null) ensureGraphLoaded(activeFlowId);
+    setSelectedNodes([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFlowId]);
 
@@ -352,6 +361,16 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
       return next;
     });
   };
+
+  // Réorganisation Erasmus / §0 suite — la chaîne "+" (ProjectDetail.jsx) crée ses datasets via
+  // DatasetPanel/StructurationPanel, pas via ce fichier : `datasets` change d'identité à chaque
+  // onDatasetSaved/onStructurationSaved, ce qui recharge le canvas actif pour que le nouveau
+  // nœud apparaisse sans changer d'onglet — même convention "pas de diff incrémental, on
+  // recharge" que reloadActiveGraph() partout ailleurs dans ce fichier.
+  useEffect(() => {
+    reloadActiveGraph();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasets]);
 
   const handleCreateEdge = async (fromNodeId, toNodeId) => {
     if (activeFlowId == null) return;
@@ -633,6 +652,10 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
   }, [activeTab, activeTabIndex, flowById, layerById, flows, project.name, projectMasterId]);
 
   const activeGraph = activeFlowId != null ? graphCache.get(activeFlowId) : null;
+  // Seuls les nœuds DATASET non-fantômes sont déplaçables (même garde que le menu contextuel
+  // mono-nœud ci-dessous) — un nœud FLOW/PROJECT dans la sélection ne bloque pas le bouton, il
+  // est juste ignoré par MoveNodesToCanvasModal.
+  const movableSelection = useMemo(() => selectedNodes.filter((n) => n.kind === "DATASET" && !n.is_ghost), [selectedNodes]);
 
   useFlowWorkspaceShortcuts({
     enabled: !!activeTab,
@@ -663,6 +686,28 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
         <div className="error-banner">
           {Icon.warn()}<span>{actionError}</span>
           <button type="button" className="btn-icon" style={{ marginLeft: "auto" }} onClick={() => setActionError(null)}>{Icon.x({ width: 12, height: 12 })}</button>
+        </div>
+      )}
+      {!readOnly && movableSelection.length > 1 && (
+        <div
+          style={{
+            display: "flex", alignItems: "center", gap: 10, padding: "6px 10px",
+            background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)",
+          }}
+        >
+          <span style={{ fontSize: 12.5 }}>{t("medallion.flowWorkspace.node.selectionCount", { count: movableSelection.length })}</span>
+          <button
+            type="button" className="btn-primary" style={{ padding: "4px 10px", fontSize: 11.5 }}
+            onClick={() => setActiveModal({ type: "moveNodes", nodes: movableSelection })}
+          >
+            {t("medallion.flowWorkspace.node.selectionMove")}
+          </button>
+          <button
+            type="button" className="btn-icon" style={{ marginLeft: "auto" }} onClick={() => setSelectedNodes([])}
+            title={t("medallion.flowWorkspace.node.selectionClear")}
+          >
+            {Icon.x({ width: 12, height: 12 })}
+          </button>
         </div>
       )}
       <div style={{ display: "flex", gap: 12 }}>
@@ -698,6 +743,12 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
               onNodeContextMenu={readOnly ? undefined : handleNodeContextMenu}
               onValidateFlow={readOnly ? undefined : handleValidateFlow}
               onOpenDataset={onOpenDataset}
+              onOpenStructuration={readOnly ? undefined : onOpenStructuration}
+              onCreateStandardized={readOnly ? undefined : onCreateStandardized}
+              onCreateAnnotated={readOnly ? undefined : onCreateAnnotated}
+              onCreateValidated={readOnly ? undefined : onCreateValidated}
+              onCreateQuarantine={readOnly ? undefined : onCreateQuarantine}
+              onSelectionChange={readOnly ? undefined : setSelectedNodes}
               defaultViewport={viewportByFlowIdRef.current.get(activeFlowId)}
               onMoveEnd={(viewport) => { viewportByFlowIdRef.current.set(activeFlowId, viewport); }}
               centerNodeId={centeredNodeId} onCenterDone={() => setCenteredNodeId(null)}
@@ -894,6 +945,25 @@ export default function FlowWorkspace({ project, datasets = [], readOnly = false
             });
             setActiveModal(null);
             showToast(t("medallion.flowWorkspace.node.moved"));
+          }}
+        />
+      )}
+      {activeModal?.type === "moveNodes" && (
+        <MoveNodesToCanvasModal
+          project={project} nodes={activeModal.nodes} datasets={datasets}
+          currentFlowId={activeFlowId} flows={flows} layers={layers}
+          onClose={() => setActiveModal(null)}
+          onMoved={(targetFlowId, count) => {
+            reloadActiveGraph();
+            setGraphCache((prev) => {
+              if (!prev.has(targetFlowId)) return prev;
+              const next = new Map(prev);
+              next.delete(targetFlowId);
+              return next;
+            });
+            setSelectedNodes([]);
+            setActiveModal(null);
+            showToast(t("medallion.flowWorkspace.node.movedMany", { count }));
           }}
         />
       )}

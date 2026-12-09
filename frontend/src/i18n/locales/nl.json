@@ -1079,6 +1079,13 @@
         "move": "Verplaatsen",
         "moveFailed": "Kan deze dataset niet verplaatsen.",
         "moved": "Dataset verplaatst naar het andere canvas.",
+        "selectionCount": "{{count}} knoop/knopen geselecteerd",
+        "selectionMove": "Verplaatsen naar een canvas…",
+        "selectionClear": "Selectie wissen",
+        "moveManyTitle": "{{count}} datasets verplaatsen naar…",
+        "moveManyMixedLayers": "De selectie bevat datasets uit verschillende lagen — ze kunnen niet samen verplaatst worden.",
+        "moveManyFailed": "Kan deze datasets niet verplaatsen.",
+        "movedMany": "{{count}} dataset(s) verplaatst naar het andere canvas.",
         "runStatus": {
           "running": "actief",
           "success": "geslaagd",

@@ -114,6 +114,10 @@ export default function DatasetPanel({ project, datasets, dataset, defaultLayer,
   const [lastAutoCode, setLastAutoCode] = useState(dataset?.python_code || "");
 
   const [upstreamIds, setUpstreamIds] = useState(new Set(dataset?.upstream_dataset_ids || prefill?.upstreamIds || []));
+  // Flows tab's "+" chain passes its active canvas id here so the new dataset lands in the
+  // SAME canvas as the rest of the chain (medallion_crud._attach_dataset_to_canvas honors
+  // DatasetCreate.flow_id); never shown in the form, never set from Lignée complète.
+  const [flowId] = useState(prefill?.flowId ?? null);
   const [tests, setTests] = useState(dataset?.tests || []);
   const [structurationPopupDataset, setStructurationPopupDataset] = useState(null); // Module 6 extension
 
@@ -532,6 +536,7 @@ export default function DatasetPanel({ project, datasets, dataset, defaultLayer,
     name: name.trim(),
     description: description.trim() || null,
     upstream_dataset_ids: [...upstreamIds],
+    flow_id: flowId,
     ...(isBronze
       ? { source_id: Number(sourceId), source_object: sourceObject.trim(), load_mode: loadMode, incremental_key: loadMode === "incremental" ? incrementalKey.trim() || null : null, tests: [] }
       : isPython

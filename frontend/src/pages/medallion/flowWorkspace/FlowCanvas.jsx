@@ -40,7 +40,14 @@ function RunStatusDot({ status, error, title }) {
   return <span title={error || title} style={{ width: 8, height: 8, borderRadius: "50%", background: RUN_STATUS_COLOR[status], flexShrink: 0 }} />;
 }
 
+// Réorganisation Erasmus / §0 suite — même chaîne "+" (bronze -> 01_unpacked/02_typed ->
+// 03_standardized -> 04_annotated -> {05_validated, 05_quarantine}) que LineageCanvas.jsx's
+// DatasetNode, portée ici verbatim (mêmes styles, mêmes clés i18n) pour que l'onglet Flows
+// l'offre aussi. Chaque bouton est gâté sur la prop correspondante : absente => pas de bouton.
+const CUSTOM_STAGE_LABELS = new Set(["standardized", "annotated", "validated", "quarantine"]);
+
 function DatasetNode({ data, selected }) {
+  const { t } = useTranslation();
   const handleStyle = data.connectable ? HANDLE_STYLE_VISIBLE : HANDLE_STYLE_HIDDEN;
   return (
     <div
@@ -48,13 +55,101 @@ function DatasetNode({ data, selected }) {
       style={{
         padding: "10px 14px", minWidth: 190, borderLeft: `3px solid ${data.layerColor || "var(--border)"}`,
         boxShadow: selected ? "0 0 0 2px var(--ember)" : "0 1px 3px rgba(0,0,0,.08)",
-        cursor: data.onClick ? "pointer" : "default",
+        cursor: data.onClick ? "pointer" : "default", position: "relative",
       }}
-      onClick={data.onClick}
+      onClick={(e) => {
+        // Ctrl/Cmd (multi-sélection) ou Shift (sélection par rectangle) : laisser xyflow gérer
+        // la sélection du nœud sans ouvrir le panneau dataset par-dessus.
+        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+        data.onClick?.(e);
+      }}
     >
+      {data.layer === "bronze" && data.payloadBacked && (
+        <button
+          type="button"
+          title="Application data quality"
+          onClick={(e) => { e.stopPropagation(); data.onOpenStructuration?.(); }}
+          style={{
+            position: "absolute", top: -9, right: -9, width: 20, height: 20, borderRadius: "50%",
+            border: "1.5px solid var(--ember)", background: "var(--ember-soft)", color: "var(--ember)",
+            fontSize: 14, lineHeight: "17px", fontWeight: 700, cursor: "pointer", padding: 0,
+          }}
+        >
+          +
+        </button>
+      )}
+      {data.onCreateStandardized && (
+        <button
+          type="button"
+          title={t("medallion.panel.createStandardizedHint")}
+          onClick={(e) => { e.stopPropagation(); data.onCreateStandardized(); }}
+          style={{
+            position: "absolute", top: -9, right: -9, width: 20, height: 20, borderRadius: "50%",
+            border: "1.5px solid var(--ember)", background: "var(--ember-soft)", color: "var(--ember)",
+            fontSize: 14, lineHeight: "17px", fontWeight: 700, cursor: "pointer", padding: 0,
+          }}
+        >
+          +
+        </button>
+      )}
+      {data.onCreateAnnotated && (
+        <button
+          type="button"
+          title={t("medallion.panel.createAnnotatedHint")}
+          onClick={(e) => { e.stopPropagation(); data.onCreateAnnotated(); }}
+          style={{
+            position: "absolute", top: -9, right: -9, width: 20, height: 20, borderRadius: "50%",
+            border: "1.5px solid var(--ember)", background: "var(--ember-soft)", color: "var(--ember)",
+            fontSize: 14, lineHeight: "17px", fontWeight: 700, cursor: "pointer", padding: 0,
+          }}
+        >
+          +
+        </button>
+      )}
+      {(data.onCreateValidated || data.onCreateQuarantine) && (
+        <div style={{ position: "absolute", top: -9, right: -9, display: "flex", gap: 4 }}>
+          {data.onCreateValidated && (
+            <button
+              type="button"
+              title={t("medallion.panel.createValidatedHint")}
+              onClick={(e) => { e.stopPropagation(); data.onCreateValidated(); }}
+              style={{
+                width: 20, height: 20, borderRadius: "50%",
+                border: "1.5px solid var(--ember)", background: "var(--ember-soft)", color: "var(--ember)",
+                fontSize: 14, lineHeight: "17px", fontWeight: 700, cursor: "pointer", padding: 0,
+              }}
+            >
+              +
+            </button>
+          )}
+          {data.onCreateQuarantine && (
+            <button
+              type="button"
+              title={t("medallion.panel.createQuarantineHint")}
+              onClick={(e) => { e.stopPropagation(); data.onCreateQuarantine(); }}
+              style={{
+                width: 20, height: 20, borderRadius: "50%",
+                border: "1.5px solid var(--ember)", background: "var(--ember-soft)", color: "var(--ember)",
+                fontSize: 14, lineHeight: "17px", fontWeight: 700, cursor: "pointer", padding: 0,
+              }}
+            >
+              +
+            </button>
+          )}
+        </div>
+      )}
       <Handle type="target" position={Position.Left} style={handleStyle} />
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
         <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".06em", color: "var(--text-muted)", fontFamily: "var(--font-m)", flex: 1 }}>{data.layer}</div>
+        {data.previewStageLabel && (
+          <span
+            className="badge"
+            title={t(CUSTOM_STAGE_LABELS.has(data.previewStageLabel) ? "medallion.structuration.customStageBadgeHint" : "medallion.structuration.instantPreviewHint")}
+            style={{ fontSize: 9.5, padding: "1px 6px", border: "1px solid var(--ember)", color: "var(--ember)", background: "var(--ember-soft)" }}
+          >
+            {data.previewStageLabel}
+          </span>
+        )}
         {data.ghost && <span className="badge" style={{ fontSize: 9.5, padding: "1px 6px" }}>{data.ghostLabel}</span>}
         <RunStatusDot status={data.runStatus?.status} error={data.runStatus?.error} />
       </div>
@@ -116,7 +211,7 @@ function FlowCanvasInner({
   nodes, edges, onNodeDragStop, onDoubleClickFlowNode, canDrop, onDropFlowNode,
   defaultViewport, onMoveEnd, centerNodeId, onCenterDone, hasCustomLayout, onReorganize, reorganizeLabel, dropHint,
   onRunFlow, runFlowLabel, onOpenParams, paramsLabel, onConnectNodes, onEdgeClick, onNodeContextMenu,
-  onValidateFlow, validateLabel, connectable,
+  onValidateFlow, validateLabel, connectable, onSelectionChange,
 }) {
   const { screenToFlowPosition } = useReactFlow();
   const [dragOver, setDragOver] = useState(false);
@@ -137,6 +232,13 @@ function FlowCanvasInner({
     if (!onEdgeClick) return;
     event.stopPropagation();
     onEdgeClick(edge);
+  };
+
+  // Sélection multiple de nœuds (rectangle Shift+glisser, ou Ctrl/Cmd+clic nœud par nœud — voir
+  // la garde posée dans DatasetNode plus haut) — remontée telle quelle à FlowWorkspace.jsx, qui
+  // seul connaît project/flows/layers/datasets nécessaires pour proposer "Déplacer vers…".
+  const handleSelectionChange = ({ nodes: selected }) => {
+    onSelectionChange?.(selected.map((n) => n.id));
   };
 
   const handleDragOver = (e) => {
@@ -170,7 +272,7 @@ function FlowCanvasInner({
       onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
       nodesConnectable={connectable} onConnect={connectable ? (c) => onConnectNodes?.(c.source, c.target) : undefined}
       onNodeContextMenu={handleNodeContextMenu} onEdgeClick={handleEdgeClick}
-      edgesFocusable={connectable} elementsSelectable
+      edgesFocusable={connectable} elementsSelectable onSelectionChange={handleSelectionChange}
     >
       <Background color="var(--border)" gap={18} />
       <Controls showInteractive={false} />
@@ -214,7 +316,8 @@ export default function FlowCanvas({
   domainProjects = {}, nodeRunStates = {}, datasetRunStatus = {},
   graphCache, ensureGraphLoaded, onDoubleClickFlowNode, onDropFlowNode, onRunFlow, onOpenParams, onEditNodeBindings,
   onCreateEdge, onDeleteEdge, onNodeContextMenu, onValidateFlow, onOpenDataset,
-  defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
+  onOpenStructuration, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine,
+  onSelectionChange, defaultViewport, onMoveEnd, centerNodeId, onCenterDone, readOnly = false,
 }) {
   const { t } = useTranslation();
 
@@ -238,12 +341,35 @@ export default function FlowCanvas({
     const id = String(n.id);
     if (n.kind === "DATASET") {
       const dataset = datasetById[n.dataset_id];
+      const name = dataset?.name || "";
       return {
         id, type: "datasetNode",
         data: {
           layer: dataset?.layer, name: dataset?.name || `#${n.dataset_id}`, layerColor: LAYER_COLOR[dataset?.layer],
           ghost: n.is_ghost, ghostLabel, connectable: !readOnly, runStatus: datasetRunStatus[String(n.dataset_id)],
           onClick: dataset ? () => onOpenDataset?.(dataset.id) : undefined,
+          // Réorganisation Erasmus / §0 suite — chaîne "+" portée depuis LineageCanvas.jsx :
+          // même dérivation par préfixe de nom, même garde sur le canvas actif (flow.id) passé
+          // en 3e argument pour que toute la chaîne reste groupée dans CE canvas
+          // (medallion_crud._attach_dataset_to_canvas honore DatasetCreate.flow_id).
+          payloadBacked: dataset?.payload_backed,
+          previewStageLabel: dataset?.layer === "silver" && name.startsWith("01_unpacked_") ? "unpacked"
+            : dataset?.layer === "silver" && name.startsWith("02_typed_") ? "typed"
+            : dataset?.layer === "silver" && name.startsWith("03_standardized_") ? "standardized"
+            : dataset?.layer === "silver" && name.startsWith("04_annotated_") ? "annotated"
+            : dataset?.layer === "silver" && name.startsWith("05_validated_") ? "validated"
+            : dataset?.layer === "silver" && name.startsWith("05_quarantine_") ? "quarantine"
+            : undefined,
+          onOpenStructuration: dataset?.layer === "bronze" && dataset?.payload_backed && onOpenStructuration
+            ? () => onOpenStructuration(dataset.id, null, true) : undefined,
+          onCreateStandardized: dataset?.layer === "silver" && name.startsWith("02_typed_") && onCreateStandardized
+            ? () => onCreateStandardized(dataset.id, name, flow.id) : undefined,
+          onCreateAnnotated: dataset?.layer === "silver" && name.startsWith("03_standardized_") && onCreateAnnotated
+            ? () => onCreateAnnotated(dataset.id, name, flow.id) : undefined,
+          onCreateValidated: dataset?.layer === "silver" && name.startsWith("04_annotated_") && onCreateValidated
+            ? () => onCreateValidated(dataset.id, name, flow.id) : undefined,
+          onCreateQuarantine: dataset?.layer === "silver" && name.startsWith("04_annotated_") && onCreateQuarantine
+            ? () => onCreateQuarantine(dataset.id, name, flow.id) : undefined,
         },
       };
     }
@@ -286,7 +412,11 @@ export default function FlowCanvas({
         connectable: !readOnly,
       },
     };
-  }), [rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded, onEditNodeBindings, readOnly, domainProjects, nodeRunStates, datasetRunStatus, onOpenDataset, t]);
+  }), [
+    rawNodes, datasetById, flowById, layerRoleById, graphCache, ghostLabel, lastRunLabel, ensureGraphLoaded,
+    onEditNodeBindings, readOnly, domainProjects, nodeRunStates, datasetRunStatus, onOpenDataset, t, flow.id,
+    onOpenStructuration, onCreateStandardized, onCreateAnnotated, onCreateValidated, onCreateQuarantine,
+  ]);
 
   const positionedNodes = useMemo(() => xyNodes.map((n) => ({
     ...n,
@@ -316,6 +446,9 @@ export default function FlowCanvas({
     const raw = rawEdges.find((e) => String(e.id) === edge.id);
     if (raw) onDeleteEdge?.(raw);
   };
+  const handleSelectionChange = (ids) => {
+    onSelectionChange?.(ids.map((id) => rawNodeById[id]).filter(Boolean));
+  };
 
   return (
     <div style={{ height: "calc(100vh - 360px)", minHeight: 480, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
@@ -331,6 +464,7 @@ export default function FlowCanvas({
           connectable={!readOnly} onConnectNodes={readOnly ? undefined : onCreateEdge}
           onEdgeClick={readOnly ? undefined : handleEdgeClick} onNodeContextMenu={readOnly ? undefined : handleNodeContextMenu}
           onValidateFlow={readOnly ? undefined : onValidateFlow} validateLabel={t("medallion.flowWorkspace.node.validate")}
+          onSelectionChange={readOnly ? undefined : handleSelectionChange}
         />
       </ReactFlowProvider>
     </div>
