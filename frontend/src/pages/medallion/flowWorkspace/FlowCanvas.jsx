@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, Panel, Handle, Position } from "@xyflow/react";
+import { ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, Panel, Handle, Position, SelectionMode } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { LAYER_COLOR } from "../layerColors.js";
 import { RUN_STATUS_COLOR } from "../RunButton.jsx";
@@ -277,6 +277,7 @@ function FlowCanvasInner({
       nodesConnectable={connectable} onConnect={connectable ? (c) => onConnectNodes?.(c.source, c.target) : undefined}
       onNodeContextMenu={handleNodeContextMenu} onEdgeClick={handleEdgeClick}
       edgesFocusable={connectable} elementsSelectable onSelectionChange={handleSelectionChange}
+      selectionMode={SelectionMode.Partial}
     >
       <Background color="var(--border)" gap={18} />
       <Controls showInteractive={false} />
@@ -329,6 +330,13 @@ export default function FlowCanvas({
   // (nouvelle identité de `rawNodes`) ou qu'on change de flux.
   const [positionOverrides, setPositionOverrides] = useState({});
   useEffect(() => { setPositionOverrides({}); }, [flow.id, rawNodes]);
+
+  // Surlignage visuel de la sélection multiple — en plus de la remontée vers FlowWorkspace.jsx
+  // (onSelectionChange), gardé localement pour poser `selected` sur les bons nœuds dans
+  // positionedNodes ci-dessous (ce composant est contrôlé : @xyflow/react ne réapplique jamais
+  // de lui-même le surlignage sur la prop `nodes` qu'on lui repasse). Remis à vide gratuitement
+  // à chaque changement d'onglet puisque FlowWorkspace.jsx monte ce composant avec key={flowId}.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   const layoutPositions = useMemo(
     () => layoutFlowGraph(rawNodes, rawEdges, { nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT }),
@@ -425,8 +433,8 @@ export default function FlowCanvas({
   const positionedNodes = useMemo(() => xyNodes.map((n) => ({
     ...n,
     position: positionOverrides[n.id] || layoutPositions[n.id] || { x: 0, y: 0 },
-    selected: centerNodeId != null && n.id === String(centerNodeId),
-  })), [xyNodes, positionOverrides, layoutPositions, centerNodeId]);
+    selected: selectedIds.has(n.id) || (centerNodeId != null && n.id === String(centerNodeId)),
+  })), [xyNodes, positionOverrides, layoutPositions, centerNodeId, selectedIds]);
 
   const xyEdges = useMemo(() => rawEdges.map((e) => ({
     id: String(e.id), source: String(e.from_node_id), target: String(e.to_node_id),
@@ -455,6 +463,7 @@ export default function FlowCanvas({
   // elle aussi rester stable tant que `onSelectionChange` (fourni par FlowWorkspace.jsx) et
   // `rawNodeById` (déjà mémoïsé sur `rawNodes`) ne changent pas.
   const handleSelectionChange = useCallback((ids) => {
+    setSelectedIds(new Set(ids));
     onSelectionChange?.(ids.map((id) => rawNodeById[id]).filter(Boolean));
   }, [onSelectionChange, rawNodeById]);
 
