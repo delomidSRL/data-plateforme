@@ -18,6 +18,12 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
   const { t } = useTranslation();
   const [minioSources, setMinioSources] = useState([]);
   const [name, setName] = useState(t("watches.drawer.defaultName", { name: fileImport.name }));
+  // §7 extension — un import en write_mode="create" ne peut être rejoué qu'une fois (la table
+  // existe déjà au 2e passage) ; une surveillance en déclenche par nature plusieurs, donc on le
+  // bascule durablement vers append/replace dès la création de la surveillance, au lieu de
+  // bloquer purement et simplement (même rationale que force_write_mode, run-preflight). Dans
+  // tous les autres cas, ce mode reste figé sur celui déjà en place (lecture seule plus bas).
+  const [writeMode, setWriteMode] = useState(fileImport.write_mode === "create" ? "append" : fileImport.write_mode);
   const [transport, setTransport] = useState("minio");
   const [sourceId, setSourceId] = useState("");
   const [bucket, setBucket] = useState("");
@@ -89,7 +95,7 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
     setError("");
     try {
       const created = await fileWatchApi.createWatch({
-        name: name.trim(), file_import_id: fileImport.id, write_mode: fileImport.write_mode,
+        name: name.trim(), file_import_id: fileImport.id, write_mode: writeMode,
         transport, location, pattern, pattern_type: patternType,
         poll_interval_seconds: pollIntervalSeconds,
         completeness_strategy: completeness, stable_size_delay_seconds: stableDelay, control_file_suffix: controlSuffix,
@@ -195,8 +201,18 @@ export default function WatchCreateDrawer({ fileImport, onClose, onCreated }) {
         </Field>
       )}
 
-      <Field label={t("watches.drawer.writeMode")}>
-        <div style={{ fontFamily: "var(--font-m)", fontSize: 13, color: "var(--text-muted)" }}>{fileImport.write_mode}</div>
+      <Field label={fileImport.write_mode === "create" ? t("watches.drawer.writeModeChoose") : t("watches.drawer.writeMode")}>
+        {fileImport.write_mode === "create" ? (
+          <>
+            <select className="input" value={writeMode} onChange={(e) => setWriteMode(e.target.value)} style={{ maxWidth: 220 }}>
+              <option value="append">{t("imports.modal.writeModeAppend")}</option>
+              <option value="replace">{t("imports.modal.writeModeReplace")}</option>
+            </select>
+            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>{t("watches.drawer.writeModeCreateNotice")}</div>
+          </>
+        ) : (
+          <div style={{ fontFamily: "var(--font-m)", fontSize: 13, color: "var(--text-muted)" }}>{fileImport.write_mode}</div>
+        )}
       </Field>
 
       <Field label={t("watches.drawer.postProcess")}>

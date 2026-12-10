@@ -414,6 +414,8 @@
       "stableDelay": "Stability delay (seconds)",
       "controlSuffix": "Control file suffix",
       "writeMode": "Write mode (inherited from the import)",
+      "writeModeChoose": "Write mode",
+      "writeModeCreateNotice": "This import is currently in \"Create\" mode. It will be permanently switched to the mode chosen above as soon as this watch is created — subsequent reimports (from this watch or the \"Reimport\" button) will depend on it.",
       "postProcess": "What happens to the source file after a successful import",
       "postProcessKeep": "Keep",
       "postProcessMove": "Move",

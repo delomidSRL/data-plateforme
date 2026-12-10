@@ -11,8 +11,6 @@ import SchemaValidationModal from "./SchemaValidationModal.jsx";
 import WatchCreateDrawer from "./WatchCreateDrawer.jsx";
 import WatchesPanel from "./WatchesPanel.jsx";
 
-const WATCHABLE_WRITE_MODES = new Set(["append", "replace"]);
-
 const STATUS_TONE = { draft: "neutral", awaiting_validation: "accent", importing: "accent", imported: "accent", error: "danger" };
 const ACTIVE_POLL_STATUSES = new Set(["importing"]);
 
@@ -162,7 +160,7 @@ export default function ImportsList() {
                   {imp.status === "imported" && (
                     <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => setReimportTargetId(imp.id)}>{t("imports.reimport")}</button>
                   )}
-                  {imp.status === "imported" && WATCHABLE_WRITE_MODES.has(imp.write_mode) && (
+                  {imp.status === "imported" && (
                     <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => setWatchTarget(imp)}>{t("watches.watchAction")}</button>
                   )}
                   <button className="btn-ghost" style={{ padding: "6px 10px" }} onClick={() => handleDuplicate(imp)}>{t("imports.duplicate")}</button>

@@ -414,6 +414,8 @@
       "stableDelay": "Stabiliteitsvertraging (seconden)",
       "controlSuffix": "Achtervoegsel controlebestand",
       "writeMode": "Schrijfmodus (overgenomen van de import)",
+      "writeModeChoose": "Schrijfmodus",
+      "writeModeCreateNotice": "Deze import staat momenteel op modus \"Aanmaken\". Zodra deze surveillance wordt aangemaakt, wordt ze definitief omgezet naar de hierboven gekozen modus — volgende herimports (via deze surveillance of de knop \"Opnieuw importeren\") zullen hiervan afhangen.",
       "postProcess": "Wat gebeurt er met het bronbestand na een succesvolle import",
       "postProcessKeep": "Bewaren",
       "postProcessMove": "Verplaatsen",

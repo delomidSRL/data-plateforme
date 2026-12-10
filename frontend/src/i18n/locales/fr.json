@@ -414,6 +414,8 @@
       "stableDelay": "Délai de stabilité (secondes)",
       "controlSuffix": "Suffixe du fichier témoin",
       "writeMode": "Mode d'écriture (hérité de l'import)",
+      "writeModeChoose": "Mode d'écriture",
+      "writeModeCreateNotice": "Cet import est actuellement en mode « Créer ». Il sera basculé définitivement vers le mode choisi ci-dessus dès la création de cette surveillance — les réimports suivants (cette surveillance ou le bouton « Réimporter ») en dépendront.",
       "postProcess": "Devenir du fichier source après un import réussi",
       "postProcessKeep": "Conserver",
       "postProcessMove": "Déplacer",

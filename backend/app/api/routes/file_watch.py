@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_admin
 from app.db.session import get_db
 from app.models.data_source import DataSource, DataSourceType
-from app.models.file_import import FileImport
+from app.models.file_import import FileImport, FileImportWriteMode
 from app.models.file_watch import (
     FileWatch, FileWatchEvent, FileWatchStatus, FileWatchWriteMode, WatchOutcome, WatchPatternType, WatchRelaunchTargetKind,
 )
@@ -84,12 +84,20 @@ def create_watch(payload: WatchCreate, db: Session = Depends(get_db), current_us
     fi = db.get(FileImport, payload.file_import_id)
     if fi is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Import cible introuvable.")
-    if fi.write_mode.value not in ("append", "replace"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"L'import cible doit être en mode « append » ou « replace » pour être surveillé (actuellement : « {fi.write_mode.value} »). Basculez son mode d'écriture avant de créer la surveillance.",
-        )
     _validate_common(payload, db)
+
+    if fi.write_mode == FileImportWriteMode.create:
+        # Même bascule durable que force_write_mode (services/file_import.py::apply_reimport,
+        # popup de pré-lancement) : un import en write_mode="create" échouerait sur TOUT
+        # réimport suivant (la table existe déjà), et une surveillance en déclenche par nature
+        # plusieurs — on le fige donc dans le mode choisi côté tiroir (payload.write_mode,
+        # toujours append/replace, cf. WriteModeLit) avant de créer la surveillance, plutôt que
+        # de bloquer purement et simplement. Les réimports suivants (watch ET bouton Réimporter)
+        # restent cohérents avec la table réellement en place. Fait seulement après
+        # _validate_common ci-dessus : une création de surveillance qui échoue ensuite (motif/
+        # emplacement invalide) ne doit pas laisser cet effet de bord derrière elle.
+        fi.write_mode = FileImportWriteMode(payload.write_mode)
+        db.commit()
 
     watch = FileWatch(
         name=payload.name, created_by=current_user.id, file_import_id=fi.id,
